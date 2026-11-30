@@ -17,6 +17,9 @@ DECLARE
     count_b INT;
     updated_rows INT;
     deleted_rows INT;
+    rev_before BIGINT;
+    rev_after BIGINT;
+    tombstone_count INT;
 BEGIN
     RAISE NOTICE '=====================================================';
     RAISE NOTICE 'INICIANDO BATERIA DE TESTES DE ISOLAMENTO RLS';
@@ -127,8 +130,34 @@ BEGIN
             RAISE NOTICE '✅ TESTE 7 PASSOU: Tentativa bloqueada com erro: %', SQLERRM;
     END;
 
+    -- ------------------------------------------------------------------
+    -- TESTE 8: Soft-Delete Tombstone + Avanço Monotônico de sync_rev
+    -- ------------------------------------------------------------------
+    PERFORM set_config('role', 'authenticated', true);
+    PERFORM set_config('request.jwt.claim.sub', user_a::text, true);
+
+    SELECT sync_rev INTO rev_before FROM produtos WHERE id = prod_a_id;
+
+    UPDATE produtos SET deleted_at = NOW() WHERE id = prod_a_id;
+    SELECT sync_rev INTO rev_after FROM produtos WHERE id = prod_a_id AND deleted_at IS NOT NULL;
+
+    IF rev_after IS NOT NULL AND rev_after > rev_before THEN
+        RAISE NOTICE '✅ TESTE 8 PASSOU: Tombstone visível para o proprietário e sync_rev avançou (% -> %).', rev_before, rev_after;
+    ELSE
+        RAISE EXCEPTION '❌ TESTE 8 FALHOU: Tombstone invisível ou sync_rev não avançou (% -> %).', rev_before, rev_after;
+    END IF;
+
+    -- Usuário B continua sem ver o tombstone do Usuário A
+    PERFORM set_config('request.jwt.claim.sub', user_b::text, true);
+    SELECT COUNT(*) INTO tombstone_count FROM produtos WHERE id = prod_a_id;
+    IF tombstone_count = 0 THEN
+        RAISE NOTICE '✅ TESTE 9 PASSOU: Usuário B NÃO enxerga tombstones do Usuário A.';
+    ELSE
+        RAISE EXCEPTION '❌ TESTE 9 FALHOU: Usuário B visualizou tombstone do Usuário A!';
+    END IF;
+
     RAISE NOTICE '=====================================================';
-    RAISE NOTICE 'TODOS OS 7 TESTES DE ISOLAMENTO RLS FORAM APROVADOS!';
+    RAISE NOTICE 'TODOS OS 9 TESTES DE ISOLAMENTO RLS E SYNC FORAM APROVADOS!';
     RAISE NOTICE '=====================================================';
 
     -- Reverte tudo para não poluir o banco de dados

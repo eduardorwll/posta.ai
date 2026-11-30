@@ -46,9 +46,14 @@ EXCEPTION
 END $$;
 
 -- 3. Tabela Principal de Produtos
+CREATE SEQUENCE IF NOT EXISTS public.produtos_sync_rev_seq;
+
 CREATE TABLE IF NOT EXISTS produtos (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sync_rev BIGINT NOT NULL DEFAULT nextval('public.produtos_sync_rev_seq'),
+    deleted_at TIMESTAMPTZ NULL,
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE DEFAULT auth.uid(),
     fotos TEXT[] NOT NULL DEFAULT '{}',
     observacoes_usuario TEXT DEFAULT '',
@@ -60,19 +65,56 @@ CREATE TABLE IF NOT EXISTS produtos (
     descricao_curta TEXT,
     descricao_longa TEXT,
     preco_medio_mercado NUMERIC(10,2),
-    preco_sugerido NUMERIC(10,2)
+    preco_minimo_mercado NUMERIC(10,2),
+    preco_maximo_mercado NUMERIC(10,2),
+    preco_sugerido NUMERIC(10,2),
+    justificativa_preco TEXT,
+    tags TEXT[] NOT NULL DEFAULT '{}'
 );
 
--- Garantir coluna user_id caso a tabela já existisse
+-- Garantir colunas aditivas caso a tabela já existisse
 DO $$ BEGIN
     ALTER TABLE produtos ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE DEFAULT auth.uid();
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS sync_rev BIGINT NOT NULL DEFAULT nextval('public.produtos_sync_rev_seq');
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS preco_minimo_mercado NUMERIC(10,2);
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS preco_maximo_mercado NUMERIC(10,2);
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS justificativa_preco TEXT;
+    ALTER TABLE produtos ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
 EXCEPTION
     WHEN others THEN null;
 END $$;
 
--- Índices de Catálogo e Desempenho
+-- Trigger de servidor para manter updated_at e cursor monotônico sync_rev
+CREATE OR REPLACE FUNCTION public.touch_produtos_sync_metadata()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.updated_at := COALESCE(NEW.updated_at, NOW());
+        NEW.sync_rev := nextval('public.produtos_sync_rev_seq');
+    ELSIF TG_OP = 'UPDATE' THEN
+        NEW.updated_at := NOW();
+        NEW.sync_rev := nextval('public.produtos_sync_rev_seq');
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_produtos_sync_metadata ON public.produtos;
+CREATE TRIGGER trg_produtos_sync_metadata
+    BEFORE INSERT OR UPDATE ON public.produtos
+    FOR EACH ROW
+    EXECUTE FUNCTION public.touch_produtos_sync_metadata();
+
+-- Índices de Catálogo, Delta Pull e Desempenho
 CREATE INDEX IF NOT EXISTS idx_produtos_created_at ON produtos(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_produtos_user_created ON produtos(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_produtos_user_sync_rev ON produtos(user_id, sync_rev ASC);
+CREATE INDEX IF NOT EXISTS idx_produtos_user_active_created ON produtos(user_id, created_at DESC) WHERE deleted_at IS NULL;
 
 -- 4. Row Level Security (RLS) na Tabela de Produtos
 ALTER TABLE produtos ENABLE ROW LEVEL SECURITY;
