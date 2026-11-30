@@ -1,6 +1,6 @@
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
-export type CanalVenda = 'mercado_livre' | 'enjoei' | 'olx' | 'facebook_marketplace';
+export type CanalVenda = 'enjoei' | 'facebook_marketplace' | 'olx';
 export type StatusSessaoCanal = 'desconectado' | 'aguardando_login' | 'conectado' | 'expirado';
 
 export interface CanalSessaoInfo {
@@ -24,26 +24,20 @@ export async function fetchChannelsAndWorkerStatus(): Promise<{
   worker: WorkerStatusInfo;
 }> {
   const defaultSessions: Record<CanalVenda, CanalSessaoInfo> = {
-    mercado_livre: {
-      canal: 'mercado_livre',
-      status: 'desconectado',
-      ultima_validacao_at: null,
-      ultimo_erro: null,
-    },
     enjoei: {
       canal: 'enjoei',
       status: 'desconectado',
       ultima_validacao_at: null,
       ultimo_erro: null,
     },
-    olx: {
-      canal: 'olx',
+    facebook_marketplace: {
+      canal: 'facebook_marketplace',
       status: 'desconectado',
       ultima_validacao_at: null,
       ultimo_erro: null,
     },
-    facebook_marketplace: {
-      canal: 'facebook_marketplace',
+    olx: {
+      canal: 'olx',
       status: 'desconectado',
       ultima_validacao_at: null,
       ultimo_erro: null,
@@ -102,7 +96,7 @@ export async function fetchChannelsAndWorkerStatus(): Promise<{
  * autenticada com token efêmero de uso único (TTL 5 min) para conectar/renovar o canal.
  */
 export async function requestDynamicChannelSession(
-  canal: Exclude<CanalVenda, 'mercado_livre'>,
+  canal: CanalVenda,
   workerBaseUrl: string
 ): Promise<{ sessionUrl: string; expiresAt: string }> {
   const {

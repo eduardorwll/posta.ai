@@ -11,10 +11,9 @@
 
 DO $$ BEGIN
     CREATE TYPE public.canal_venda AS ENUM (
-        'mercado_livre',
         'enjoei',
-        'olx',
-        'facebook_marketplace'
+        'facebook_marketplace',
+        'olx'
     );
 EXCEPTION
     WHEN duplicate_object THEN null;

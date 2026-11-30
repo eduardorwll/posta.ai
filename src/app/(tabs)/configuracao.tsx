@@ -68,10 +68,9 @@ const NETWORK_POLICIES: NetworkPolicy[] = [
 ];
 
 const CANAIS_CONFIG: { id: CanalVenda; nome: string; modo: string }[] = [
-  { id: 'mercado_livre', nome: 'Mercado Livre', modo: 'API Oficial OAuth2' },
-  { id: 'enjoei', nome: 'Enjoei', modo: 'Sessão Persistente Worker' },
-  { id: 'olx', nome: 'OLX', modo: 'Sessão Persistente Worker' },
-  { id: 'facebook_marketplace', nome: 'Facebook Marketplace', modo: 'Sessão Persistente Worker' },
+  { id: 'enjoei', nome: 'Enjoei', modo: 'Playwright · Principal' },
+  { id: 'facebook_marketplace', nome: 'Facebook Marketplace', modo: 'Playwright · Principal' },
+  { id: 'olx', nome: 'OLX', modo: 'Playwright · Opcional' },
 ];
 
 export default function ConfiguracaoScreen() {
@@ -123,14 +122,6 @@ export default function ConfiguracaoScreen() {
   }, []);
 
   const handleConnectChannel = async (canal: CanalVenda) => {
-    if (canal === 'mercado_livre') {
-      Alert.alert(
-        'Mercado Livre (OAuth2)',
-        'A integração oficial OAuth2 do Mercado Livre será ativada na Task R23 sem necessidade de cookies/RPA.'
-      );
-      return;
-    }
-
     if (!workerStatus.tailscaleUrl) {
       Alert.alert(
         'Worker RPA Offline',

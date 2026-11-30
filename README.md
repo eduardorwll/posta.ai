@@ -8,7 +8,7 @@ Hub mobile C2C **offline-first** para vendedores pessoa física e brechós catal
 2. **Etapa 2:** Pipeline de IA Multimodal de Custo Zero (Gemini 3.5 Flash-Lite) — **Concluída**
 3. **Etapa 3:** Motor de Precificação C2C & `MarketPriceGauge` — **Concluída**
 4. **Etapa 4:** Human-in-the-Loop, Revisão & Aprovação (`aguardando_aprovacao -> pronto`) — **Concluída**
-5. **Etapa 5:** Worker RPA Docker/Tailscale + Coleta Dinâmica de Sessão — **Infra Concluída** *(próximo passo: conectores Mercado Livre OAuth2 + Enjoei na Task R23)*
+5. **Etapa 5:** Worker RPA Docker/Tailscale + Coleta Dinâmica de Sessão — **Infra Concluída** *(próximo passo: publicadores RPA Enjoei + Facebook Marketplace e OLX opcional na Task R23)*
 
 ---
 

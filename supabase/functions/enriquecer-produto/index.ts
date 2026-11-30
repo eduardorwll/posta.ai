@@ -222,7 +222,7 @@ serve(async (req: Request) => {
     produtoIdEmProcessamento = produtoId;
 
     // 8. Prompt de Visão Computacional + Inteligência de Mercado C2C Brasil
-    const promptText = `Você é um especialista sênior em e-commerce e precificação C2C no Brasil (Enjoei, Mercado Livre, OLX e Facebook Marketplace).
+    const promptText = `Você é um especialista sênior em e-commerce e precificação C2C no Brasil (Enjoei, Facebook Marketplace e OLX).
 Analise as fotos anexadas deste item e as observações fornecidas pelo vendedor para criar um anúncio atraente e estimar a referência de preço de mercado brasileiro em reais (BRL).
 
 DADOS FORNECIDOS PELO VENDEDOR:
