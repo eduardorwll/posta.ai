@@ -42,7 +42,8 @@
         {
           "cameraPermission": "O posta.ai precisa acessar a câmera para você fotografar seus produtos."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,

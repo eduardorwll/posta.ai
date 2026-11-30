@@ -22,6 +22,7 @@
     "expo-image-picker": "~57.0.20",
     "expo-linking": "~57.0.12",
     "expo-router": "~57.0.28",
+    "expo-secure-store": "~57.0.4",
     "expo-splash-screen": "~57.0.10",
     "expo-status-bar": "~57.0.1",
     "nativewind": "^5.0.0-rc.0",
@@ -55,7 +56,8 @@
     "ios": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "private": true,
   "allowScripts": {
