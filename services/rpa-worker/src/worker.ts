@@ -1,9 +1,21 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir } from 'node:fs/promises';
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import { connect as netConnect, type Socket } from 'node:net';
+import { mkdir, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
 import { createClient } from '@supabase/supabase-js';
 
+import {
+  CHANNEL_LOGIN_SPECS,
+  getEnabledChannels,
+  isAuthenticatedChannelSession,
+} from './channelDetectors.ts';
 import { EphemeralSessionStore, type SupportedRpaChannel } from './sessionTokens.ts';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -12,29 +24,49 @@ const OWNER_USER_ID = process.env.POSTA_AI_OWNER_USER_ID ?? '';
 const TAILSCALE_PUBLIC_URL = (process.env.TAILSCALE_SERVE_URL ?? '').replace(/\/+$/, '');
 const PROFILES_DIR = process.env.PROFILES_DIR ?? '/data/profiles';
 const WORKER_PORT = Number(process.env.WORKER_PORT ?? 3333);
+const NOVNC_PORT = Number(process.env.NOVNC_PORT ?? 6080);
 const WORKER_ID = process.env.WORKER_ID ?? `worker-${hostname()}`;
+const ENABLE_OLX = (process.env.ENABLE_OLX ?? 'true').toLowerCase() !== 'false';
+const ENABLE_JOB_POLLING = (process.env.ENABLE_JOB_POLLING ?? 'false').toLowerCase() === 'true';
 
-const CHANNEL_LOGIN_CONFIG: Record<
-  SupportedRpaChannel,
-  { loginUrl: string; loggedInUrlPattern: RegExp }
-> = {
-  enjoei: {
-    loginUrl: 'https://www.enjoei.com.br/usuario/identifique-se',
-    loggedInUrlPattern: /enjoei\.com\.br\/(usuario|vender|@)/i,
-  },
-  olx: {
-    loginUrl: 'https://conta.olx.com.br/acesso',
-    loggedInUrlPattern: /conta\.olx\.com\.br\/(anuncios|perfil|minha-conta)/i,
-  },
-  facebook_marketplace: {
-    loginUrl: 'https://m.facebook.com/login/?next=https%3A%2F%2Fm.facebook.com%2Fmarketplace%2F',
-    loggedInUrlPattern: /facebook\.com\/marketplace/i,
-  },
-};
+const ACTIVE_CHANNELS = getEnabledChannels(ENABLE_OLX);
+const MAX_BODY_BYTES = 64 * 1024;
+const VNC_COOKIE_NAME = 'posta_vnc_grant';
+const INTERACTIVE_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
+const SUPABASE_TIMEOUT_MS = 15_000;
+
+if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !OWNER_USER_ID) {
+  console.error(
+    '[rpa-worker] Defina SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY e POSTA_AI_OWNER_USER_ID no .env do worker.'
+  );
+  process.exit(1);
+}
 
 const sessionStore = new EphemeralSessionStore();
 
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+  global: {
+    fetch: (input, init) =>
+      fetch(input, {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
+      }),
+  },
+});
+
+interface ActiveBrowserSession {
+  userId: string;
+  canal: SupportedRpaChannel;
+  startedAtMs: number;
+  close: () => Promise<void>;
+}
+
+let activeBrowserSession: ActiveBrowserSession | null = null;
+let heartbeatInFlight = false;
+let pollInFlight = false;
+
 function sendJson(res: ServerResponse, status: number, payload: Record<string, unknown>) {
+  if (res.headersSent) return;
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
@@ -42,28 +74,68 @@ function sendJson(res: ServerResponse, status: number, payload: Record<string, u
   res.end(JSON.stringify(payload));
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(value);
   }
+  return out;
+}
+
+class HttpPayloadError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new HttpPayloadError(413, 'Payload excede o limite permitido (64 KB).');
+    }
+    chunks.push(buf);
+  }
+
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  if (!raw) return {};
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HttpPayloadError(400, 'Corpo JSON deve ser um objeto.');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof HttpPayloadError) throw err;
+    throw new HttpPayloadError(400, 'JSON inválido no corpo da requisição.');
+  }
 }
 
 async function ensureProfileDir(userId: string, canal: SupportedRpaChannel): Promise<string> {
   const safeUser = userId.replace(/[^a-zA-Z0-9-]/g, '');
   const dir = join(PROFILES_DIR, safeUser, canal);
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  // Remove locks residuais deixados caso o container tenha sofrido queda abrupta
+  await Promise.all([
+    rm(join(dir, 'SingletonLock'), { force: true }).catch(() => {}),
+    rm(join(dir, 'SingletonSocket'), { force: true }).catch(() => {}),
+    rm(join(dir, 'SingletonCookie'), { force: true }).catch(() => {}),
+  ]);
   return dir;
 }
-
-if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-  console.error('[rpa-worker] Defina SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no .env do worker.');
-  process.exit(1);
-}
-
-const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 async function authenticateBearer(req: IncomingMessage): Promise<{ userId: string } | null> {
   const authHeader = req.headers.authorization ?? '';
@@ -78,13 +150,23 @@ async function authenticateBearer(req: IncomingMessage): Promise<{ userId: strin
 
 /**
  * Abre o perfil persistente `(userId, canal)` em viewport mobile (`390x844`)
- * no display virtual (Xvfb + noVNC) para o usuário concluir login / 2FA pelo celular.
- * Ao detectar a navegação pós-login, salva o perfil em disco e marca `canal_sessoes = 'conectado'`.
+ * no display virtual (Xvfb + noVNC) com exclusividade single-flight.
+ * Aguarda o Chromium abrir e navegar antes de liberar a URL ao celular.
  */
-async function launchInteractiveLoginSession(userId: string, canal: SupportedRpaChannel) {
+async function launchInteractiveLoginSession(
+  userId: string,
+  canal: SupportedRpaChannel
+): Promise<void> {
+  if (activeBrowserSession) {
+    throw new HttpPayloadError(
+      409,
+      `Já existe uma sessão interativa em andamento (${activeBrowserSession.canal}). Conclua ou aguarde o encerramento.`
+    );
+  }
+
   const { chromium } = await import('patchright');
   const profileDir = await ensureProfileDir(userId, canal);
-  const cfg = CHANNEL_LOGIN_CONFIG[canal];
+  const spec = CHANNEL_LOGIN_SPECS[canal];
 
   await supabaseAdmin.from('canal_sessoes').upsert(
     {
@@ -92,86 +174,250 @@ async function launchInteractiveLoginSession(userId: string, canal: SupportedRpa
       canal,
       status: 'aguardando_login',
       ultimo_erro: null,
-      updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id,canal' }
   );
 
-  const context = await chromium.launchPersistentContext(profileDir, {
-    headless: false,
-    viewport: { width: 390, height: 844 },
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+  let authenticated = false;
+
+  const closeSession = async (errorMessage?: string) => {
+    if (closed) return;
+    closed = true;
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    sessionStore.revokeVncGrantsForUserChannel(userId, canal);
+    if (activeBrowserSession?.canal === canal && activeBrowserSession.userId === userId) {
+      activeBrowserSession = null;
+    }
+
+    if (context) {
+      await context.close().catch(() => {});
+      context = null;
+    }
+
+    if (!authenticated && errorMessage) {
+      await supabaseAdmin
+        .from('canal_sessoes')
+        .upsert(
+          {
+            user_id: userId,
+            canal,
+            status: 'expirado',
+            ultimo_erro: errorMessage,
+          },
+          { onConflict: 'user_id,canal' }
+        )
+        .catch(() => {});
+    }
+  };
+
+  try {
+    context = await chromium.launchPersistentContext(profileDir, {
+      headless: false,
+      viewport: { width: 390, height: 844 },
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+
+    activeBrowserSession = {
+      userId,
+      canal,
+      startedAtMs: Date.now(),
+      close: () => closeSession(),
+    };
+
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(spec.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+
+    timeoutId = setTimeout(() => {
+      void closeSession('Tempo limite de 5 minutos esgotado antes de concluir o login.');
+    }, INTERACTIVE_SESSION_TIMEOUT_MS);
+
+    let checking = false;
+    const verifyAuthState = async (candidateUrl: string) => {
+      if (closed || authenticated || checking || !context) return;
+      checking = true;
+      try {
+        const cookies = await context.cookies();
+        if (!isAuthenticatedChannelSession(canal, candidateUrl, cookies)) {
+          return;
+        }
+        authenticated = true;
+
+        await supabaseAdmin.from('canal_sessoes').upsert(
+          {
+            user_id: userId,
+            canal,
+            status: 'conectado',
+            ultima_validacao_at: new Date().toISOString(),
+            ultimo_erro: null,
+          },
+          { onConflict: 'user_id,canal' }
+        );
+
+        await supabaseAdmin
+          .from('publicacao_jobs')
+          .update({ status: 'queued' })
+          .eq('user_id', userId)
+          .eq('canal', canal)
+          .eq('status', 'aguardando_reauth');
+
+        // Aguarda 4s para persistência final de cookies/IndexedDB antes de fechar o contexto
+        setTimeout(() => {
+          void closeSession();
+        }, 4_000);
+      } catch (err) {
+        console.error('[rpa-worker] Erro ao verificar conclusão de login:', err);
+      } finally {
+        checking = false;
+      }
+    };
+
+    page.on('framenavigated', (frame) => {
+      if (frame !== page.mainFrame()) return;
+      void verifyAuthState(frame.url());
+    });
+
+    context.on('close', () => {
+      void closeSession(
+        authenticated ? undefined : 'Navegador encerrado antes de confirmar o login.'
+      );
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Falha ao abrir página de login do canal.';
+    await closeSession(msg);
+    throw new HttpPayloadError(502, `Não foi possível abrir o navegador para ${canal}: ${msg}`);
+  }
+}
+
+function proxyVncHttp(req: IncomingMessage, res: ServerResponse, pathnameAndQuery: string) {
+  const targetPath = pathnameAndQuery.replace(/^\/vnc/, '') || '/';
+  const upstreamReq = httpRequest(
+    {
+      hostname: '127.0.0.1',
+      port: NOVNC_PORT,
+      path: targetPath,
+      method: req.method,
+      headers: {
+        ...req.headers,
+        host: `127.0.0.1:${NOVNC_PORT}`,
+      },
+      timeout: 30_000,
+    },
+    (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+      upstreamRes.pipe(res);
+    }
+  );
+
+  upstreamReq.on('error', () => {
+    sendJson(res, 502, { error: 'Serviço noVNC interno indisponível.' });
   });
 
-  const page = context.pages()[0] ?? (await context.newPage());
-  await page.goto(cfg.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  req.pipe(upstreamReq);
+}
 
-  // Observa conclusão do login pelo vendedor (timeout máximo de 5 minutos)
-  const timeoutId = setTimeout(() => {
-    void context.close().catch(() => {});
-  }, 5 * 60 * 1000);
+function handleVncUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  if (!url.pathname.startsWith('/vnc')) {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
 
-  page.on('framenavigated', async (frame) => {
-    if (frame !== page.mainFrame()) return;
-    if (cfg.loggedInUrlPattern.test(frame.url())) {
-      clearTimeout(timeoutId);
-      await supabaseAdmin.from('canal_sessoes').upsert(
-        {
-          user_id: userId,
-          canal,
-          status: 'conectado',
-          ultima_validacao_at: new Date().toISOString(),
-          ultimo_erro: null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id,canal' }
-      );
+  const cookies = parseCookies(req.headers.cookie);
+  const grant = sessionStore.validateVncGrant(cookies[VNC_COOKIE_NAME] ?? '');
+  if (!grant) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
 
-      // Reativa jobs pausados aguardando re-autenticação neste canal
-      await supabaseAdmin
-        .from('publicacao_jobs')
-        .update({ status: 'queued', updated_at: new Date().toISOString() })
-        .eq('user_id', userId)
-        .eq('canal', canal)
-        .eq('status', 'aguardando_reauth');
-
-      setTimeout(() => {
-        void context.close().catch(() => {});
-      }, 2_000);
+  const upstreamSocket: Socket = netConnect(NOVNC_PORT, '127.0.0.1', () => {
+    const upstreamPath = (url.pathname.replace(/^\/vnc/, '') || '/websockify') + url.search;
+    const headerLines = [`GET ${upstreamPath} HTTP/1.1`];
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (value === undefined) continue;
+      if (key.toLowerCase() === 'host') {
+        headerLines.push(`host: 127.0.0.1:${NOVNC_PORT}`);
+      } else if (Array.isArray(value)) {
+        for (const v of value) headerLines.push(`${key}: ${v}`);
+      } else {
+        headerLines.push(`${key}: ${value}`);
+      }
     }
+    upstreamSocket.write(`${headerLines.join('\r\n')}\r\n\r\n`);
+    if (head.length > 0) {
+      upstreamSocket.write(head);
+    }
+    upstreamSocket.pipe(socket);
+    socket.pipe(upstreamSocket);
+  });
+
+  upstreamSocket.on('error', () => {
+    socket.destroy();
+  });
+  socket.on('error', () => {
+    upstreamSocket.destroy();
   });
 }
 
 async function publishHeartbeat() {
-  if (!OWNER_USER_ID) return;
-  await supabaseAdmin.from('worker_heartbeat').upsert(
-    {
-      worker_id: WORKER_ID,
-      user_id: OWNER_USER_ID,
-      hostname: hostname(),
-      tailscale_url: TAILSCALE_PUBLIC_URL || null,
-      last_seen_at: new Date().toISOString(),
-      active_channels: ['enjoei', 'olx', 'facebook_marketplace'],
-    },
-    { onConflict: 'worker_id' }
-  );
+  if (heartbeatInFlight) return;
+  heartbeatInFlight = true;
+  try {
+    const { error } = await supabaseAdmin.from('worker_heartbeat').upsert(
+      {
+        user_id: OWNER_USER_ID,
+        worker_id: WORKER_ID,
+        hostname: hostname(),
+        tailscale_url: TAILSCALE_PUBLIC_URL || null,
+        last_seen_at: new Date().toISOString(),
+        active_channels: ACTIVE_CHANNELS,
+      },
+      { onConflict: 'user_id,worker_id' }
+    );
+    if (error) {
+      console.warn('[rpa-worker] Falha ao atualizar heartbeat:', error.message);
+    }
+  } catch (err) {
+    console.warn('[rpa-worker] Exceção ao publicar heartbeat:', err);
+  } finally {
+    heartbeatInFlight = false;
+  }
 }
 
 async function pollPublicationQueue() {
-  if (!OWNER_USER_ID) return;
-  const { data: claimed, error } = await supabaseAdmin.rpc('claim_next_publication_job', {
-    p_worker_id: WORKER_ID,
-    p_user_id: OWNER_USER_ID,
-    p_lease_seconds: 300,
-  });
+  if (!ENABLE_JOB_POLLING || pollInFlight || activeBrowserSession) return;
+  pollInFlight = true;
+  try {
+    const { data: claimed, error } = await supabaseAdmin.rpc('claim_next_publication_job', {
+      p_worker_id: WORKER_ID,
+      p_user_id: OWNER_USER_ID,
+      p_lease_seconds: 300,
+      p_allowed_channels: ACTIVE_CHANNELS,
+    });
 
-  if (error || !Array.isArray(claimed) || claimed.length === 0) {
-    return;
+    if (error) {
+      console.warn('[rpa-worker] Erro ao consultar fila de publicação:', error.message);
+      return;
+    }
+    if (!Array.isArray(claimed) || claimed.length === 0) {
+      return;
+    }
+
+    const job = claimed[0] as { id: string; canal: SupportedRpaChannel; produto_id: string };
+    console.log(`[rpa-worker] Job reivindicado: ${job.id} (${job.canal} / produto ${job.produto_id})`);
+    // Os publicadores Enjoei, Facebook Marketplace e OLX opcional serão acoplados na Task R23.
+  } catch (err) {
+    console.warn('[rpa-worker] Exceção no polling da fila:', err);
+  } finally {
+    pollInFlight = false;
   }
-
-  const job = claimed[0] as { id: string; canal: string; produto_id: string };
-  console.log(`[rpa-worker] Job reivindicado: ${job.id} (${job.canal} / produto ${job.produto_id})`);
-  // Os publicadores específicos por marketplace (R23) serão acoplados aqui.
 }
 
 const server = createServer(async (req, res) => {
@@ -182,7 +428,10 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         worker_id: WORKER_ID,
+        active_channels: ACTIVE_CHANNELS,
+        interactive_session: activeBrowserSession?.canal ?? null,
         active_tickets: sessionStore.size(),
+        active_vnc_grants: sessionStore.activeGrantsCount(),
       });
     }
 
@@ -191,52 +440,120 @@ const server = createServer(async (req, res) => {
       if (!auth) {
         return sendJson(res, 401, { error: 'Token Supabase inválido ou ausente.' });
       }
-
-      const body = await readBody(req);
-      const canal = String(body.canal ?? '') as SupportedRpaChannel;
-      if (!(canal in CHANNEL_LOGIN_CONFIG)) {
-        return sendJson(res, 400, { error: 'Canal não suportado para sessão RPA.' });
+      if (auth.userId !== OWNER_USER_ID) {
+        return sendJson(res, 403, { error: 'Este worker pertence a outro vendedor.' });
+      }
+      if (!TAILSCALE_PUBLIC_URL || !TAILSCALE_PUBLIC_URL.startsWith('https://')) {
+        return sendJson(res, 503, {
+          error: 'TAILSCALE_SERVE_URL (HTTPS) não configurada no worker.',
+        });
       }
 
-      const ticket = sessionStore.issue(auth.userId, canal);
-      void launchInteractiveLoginSession(auth.userId, canal).catch((err) => {
-        console.error('[rpa-worker] Falha ao iniciar navegador interativo:', err);
-      });
+      const body = await readJsonBody(req);
+      const canal = String(body.canal ?? '') as SupportedRpaChannel;
+      if (!ACTIVE_CHANNELS.includes(canal)) {
+        return sendJson(res, 400, {
+          error: `Canal "${canal}" indisponível ou desabilitado neste worker.`,
+        });
+      }
 
-      const base = TAILSCALE_PUBLIC_URL || `http://127.0.0.1:${WORKER_PORT}`;
+      // Garante abertura do navegador ANTES de emitir ticket e responder 200
+      await launchInteractiveLoginSession(auth.userId, canal);
+      const ticket = sessionStore.issue(auth.userId, canal);
+
       return sendJson(res, 200, {
-        session_url: `${base}/vnc/vnc.html?autoconnect=1&resize=scale&ticket=${ticket.token}`,
+        session_url: `${TAILSCALE_PUBLIC_URL}/vnc/auth?ticket=${ticket.token}`,
         expires_at: new Date(ticket.expiresAtMs).toISOString(),
       });
     }
 
-    if (req.method === 'POST' && url.pathname === '/sessions/consume') {
-      const body = await readBody(req);
-      const result = sessionStore.consume(String(body.ticket ?? ''));
-      if (!result.valid) {
-        return sendJson(res, 403, { valid: false, reason: result.reason });
+    // Troca ticket efêmero de uso único por cookie HttpOnly e redireciona limpando a URL
+    if (req.method === 'GET' && url.pathname === '/vnc/auth') {
+      const candidateTicket = url.searchParams.get('ticket') ?? '';
+      const exchanged = sessionStore.exchangeForVncGrant(candidateTicket, OWNER_USER_ID);
+      if (!exchanged.valid) {
+        return sendJson(res, 403, {
+          error: 'Link de sessão expirado ou já utilizado. Solicite uma nova conexão no app.',
+          reason: exchanged.reason,
+        });
       }
-      return sendJson(res, 200, {
-        valid: true,
-        user_id: result.ticket.userId,
-        canal: result.ticket.canal,
+
+      const isHttps = TAILSCALE_PUBLIC_URL.startsWith('https://');
+      const cookieParts = [
+        `${VNC_COOKIE_NAME}=${exchanged.grant.sessionId}`,
+        'HttpOnly',
+        'SameSite=Strict',
+        'Path=/vnc',
+        'Max-Age=600',
+      ];
+      if (isHttps) cookieParts.push('Secure');
+
+      res.writeHead(302, {
+        'Set-Cookie': cookieParts.join('; '),
+        Location: '/vnc/vnc.html?autoconnect=1&resize=scale&path=vnc/websockify',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
       });
+      res.end();
+      return;
+    }
+
+    // Todas as demais rotas `/vnc/*` exigem cookie HttpOnly válido emitido via `/vnc/auth`
+    if (url.pathname.startsWith('/vnc')) {
+      const cookies = parseCookies(req.headers.cookie);
+      const grant = sessionStore.validateVncGrant(cookies[VNC_COOKIE_NAME] ?? '');
+      if (!grant) {
+        return sendJson(res, 403, { error: 'Sessão noVNC não autorizada ou expirada.' });
+      }
+      proxyVncHttp(req, res, `${url.pathname}${url.search}`);
+      return;
     }
 
     return sendJson(res, 404, { error: 'Rota não encontrada.' });
   } catch (err) {
+    if (err instanceof HttpPayloadError) {
+      return sendJson(res, err.statusCode, { error: err.message });
+    }
     const msg = err instanceof Error ? err.message : 'Erro interno no worker.';
     return sendJson(res, 500, { error: msg });
   }
 });
 
-server.listen(WORKER_PORT, '0.0.0.0', () => {
-  console.log(`[rpa-worker] Escutando em 0.0.0.0:${WORKER_PORT} (worker_id=${WORKER_ID})`);
+server.requestTimeout = 45_000;
+server.headersTimeout = 15_000;
+server.on('upgrade', handleVncUpgrade);
+
+const heartbeatTimer = setInterval(() => {
   void publishHeartbeat();
-  setInterval(() => {
-    void publishHeartbeat();
-  }, 60_000);
-  setInterval(() => {
-    void pollPublicationQueue();
-  }, 15_000);
+}, 60_000);
+
+const pollTimer = setInterval(() => {
+  void pollPublicationQueue();
+}, 15_000);
+
+async function shutdown(signal: string) {
+  console.log(`[rpa-worker] Recebido ${signal}. Encerrando sessões com segurança...`);
+  clearInterval(heartbeatTimer);
+  clearInterval(pollTimer);
+  if (activeBrowserSession) {
+    await activeBrowserSession.close().catch(() => {});
+  }
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5_000).unref();
+}
+
+process.on('SIGTERM', () => {
+  void shutdown('SIGTERM');
+});
+process.on('SIGINT', () => {
+  void shutdown('SIGINT');
+});
+
+server.listen(WORKER_PORT, '0.0.0.0', () => {
+  console.log(
+    `[rpa-worker] Escutando em 0.0.0.0:${WORKER_PORT} (worker_id=${WORKER_ID}, canais=${ACTIVE_CHANNELS.join(',')}, polling=${ENABLE_JOB_POLLING})`
+  );
+  void publishHeartbeat();
 });

@@ -6,16 +6,14 @@ import {
   Logout03Icon,
   RefreshIcon,
   Settings01Icon,
-  ShoppingBag01Icon,
   SparklesIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -27,17 +25,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/AppHeader';
+import { RpaChannelsCard } from '@/components/RpaChannelsCard';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
 import { AppButton, Badge, Chip, Surface } from '@/components/ui/primitives';
 import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
-import {
-  fetchChannelsAndWorkerStatus,
-  requestDynamicChannelSession,
-  type CanalSessaoInfo,
-  type CanalVenda,
-  type WorkerStatusInfo,
-} from '@/data/rpaChannels';
 import { testarConexaoApi, type TesteConexaoResult } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
 import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
@@ -65,12 +57,6 @@ const NETWORK_POLICIES: NetworkPolicy[] = [
   'wifi_only',
   'wifi_and_cellular',
   'manual',
-];
-
-const CANAIS_CONFIG: { id: CanalVenda; nome: string; modo: string }[] = [
-  { id: 'enjoei', nome: 'Enjoei', modo: 'Playwright · Principal' },
-  { id: 'facebook_marketplace', nome: 'Facebook Marketplace', modo: 'Playwright · Principal' },
-  { id: 'olx', nome: 'OLX', modo: 'Playwright · Opcional' },
 ];
 
 export default function ConfiguracaoScreen() {
@@ -101,50 +87,6 @@ export default function ConfiguracaoScreen() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TesteConexaoResult | null>(null);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
-  const [workerStatus, setWorkerStatus] = useState<WorkerStatusInfo>({ online: false });
-  const [channelSessions, setChannelSessions] = useState<Record<CanalVenda, CanalSessaoInfo> | null>(
-    null
-  );
-  const [connectingChannel, setConnectingChannel] = useState<CanalVenda | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    fetchChannelsAndWorkerStatus()
-      .then((res) => {
-        if (!active) return;
-        setWorkerStatus(res.worker);
-        setChannelSessions(res.sessions);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleConnectChannel = async (canal: CanalVenda) => {
-    if (!workerStatus.tailscaleUrl) {
-      Alert.alert(
-        'Worker RPA Offline',
-        'Inicie `services/rpa-worker` via Docker + `tailscale serve` na sua máquina Linux para abrir o login dinâmico integrado.'
-      );
-      return;
-    }
-
-    setConnectingChannel(canal);
-    try {
-      const { sessionUrl } = await requestDynamicChannelSession(canal, workerStatus.tailscaleUrl);
-      haptic.success();
-      await Linking.openURL(sessionUrl);
-    } catch (err: unknown) {
-      haptic.error();
-      Alert.alert(
-        'Falha ao Conectar Canal',
-        err instanceof Error ? err.message : 'Não foi possível comunicar com o worker via Tailscale.'
-      );
-    } finally {
-      setConnectingChannel(null);
-    }
-  };
 
   const handleLogout = async () => {
     haptic.warning();
@@ -410,78 +352,7 @@ export default function ConfiguracaoScreen() {
           </Surface>
 
           {/* Canais de Venda Integrados & Coleta Dinâmica de Sessão */}
-          <Surface variant="card" style={styles.card}>
-            <View style={styles.sectionHeaderBetween}>
-              <View style={styles.sectionHeader}>
-                <HugeiconsIcon
-                  icon={ShoppingBag01Icon}
-                  size={20}
-                  color={palette.primary}
-                  strokeWidth={2.1}
-                />
-                <Text style={[styles.cardTitle, { color: palette.text }]}>
-                  Canais de Venda & Sessões
-                </Text>
-              </View>
-              <Badge
-                label={workerStatus.online ? 'Worker Online' : 'Worker Offline'}
-                tone={workerStatus.online ? 'success' : 'neutral'}
-              />
-            </View>
-
-            <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-              {workerStatus.online
-                ? `Conectado a ${workerStatus.hostname || 'PC Local'} via Tailscale. Cookies ficam apenas no seu PC.`
-                : 'Suba `services/rpa-worker` via Docker + Tailscale para conectar sessões sem armazenar cookies na nuvem.'}
-            </Text>
-
-            <View style={styles.channelList}>
-              {CANAIS_CONFIG.map((canal) => {
-                const sessionInfo = channelSessions?.[canal.id];
-                const st = sessionInfo?.status ?? 'desconectado';
-                const tone =
-                  st === 'conectado'
-                    ? 'success'
-                    : st === 'expirado'
-                      ? 'danger'
-                      : st === 'aguardando_login'
-                        ? 'warning'
-                        : 'lavender';
-                const statusLabel =
-                  st === 'conectado'
-                    ? 'Conectado'
-                    : st === 'expirado'
-                      ? 'Expirado'
-                      : st === 'aguardando_login'
-                        ? 'Aguardando…'
-                        : 'Desconectado';
-
-                return (
-                  <Pressable
-                    key={canal.id}
-                    onPress={() => void handleConnectChannel(canal.id)}
-                    disabled={connectingChannel === canal.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Conectar ${canal.nome}`}
-                    style={[
-                      styles.channelRow,
-                      { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
-                    ]}>
-                    <View style={styles.flexOne}>
-                      <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
-                      <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-                        {canal.modo} • Toque para {st === 'conectado' ? 'revalidar' : 'conectar'}
-                      </Text>
-                    </View>
-                    <Badge
-                      label={connectingChannel === canal.id ? 'Abrindo…' : statusLabel}
-                      tone={tone}
-                    />
-                  </Pressable>
-                );
-              })}
-            </View>
-          </Surface>
+          <RpaChannelsCard />
 
           {/* Diagnóstico Supabase Cloud */}
           <Surface variant="card" style={styles.card}>
@@ -662,25 +533,6 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   switchTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    includeFontPadding: false,
-  },
-  channelList: {
-    gap: 8,
-  },
-  channelRow: {
-    minHeight: MIN_TOUCH_TARGET,
-    borderRadius: Radii.md,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  channelName: {
     fontSize: 14,
     fontWeight: '700',
     includeFontPadding: false,
