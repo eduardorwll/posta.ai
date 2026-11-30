@@ -1,0 +1,16 @@
+services:
+  rpa-worker:
+    build: .
+    container_name: posta-ai-rpa-worker
+    restart: unless-stopped
+    # Expõe SOMENTE em loopback local para ser publicado com HTTPS privado via `tailscale serve`
+    ports:
+      - "127.0.0.1:3333:3333"
+      - "127.0.0.1:6080:6080"
+    env_file:
+      - .env
+    volumes:
+      - ./profiles:/data/profiles
+    shm_size: "1gb"
+    security_opt:
+      - no-new-privileges:true

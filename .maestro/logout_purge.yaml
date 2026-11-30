@@ -1,0 +1,13 @@
+appId: com.eduardorwll.postaai
+name: Explicit Logout & Local Purge Flow
+---
+- launchApp
+- tapOn: "Configuração"
+- assertVisible: "Encerrar Sessão"
+- tapOn: "Encerrar Sessão"
+- assertVisible: "Encerrar Sessão"
+- tapOn: "Sair da Conta"
+- extendedWaitUntil:
+    visible: "Entrar como Vendedor"
+    timeout: 10000
+- assertVisible: "Entrar como Vendedor"

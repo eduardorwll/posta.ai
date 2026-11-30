@@ -1,0 +1,17 @@
+appId: com.eduardorwll.postaai
+name: Auth Login & Validation Flow
+---
+- launchApp
+- assertVisible: "Entrar como Vendedor"
+- tapOn: "Entrar"
+- assertVisible: "Informe um e-mail válido para continuar."
+- tapOn: "seu.email@exemplo.com"
+- inputText: ${TEST_USER_EMAIL}
+- tapOn: "Sua senha"
+- inputText: ${TEST_USER_PASSWORD}
+- hideKeyboard
+- tapOn: "Entrar"
+- extendedWaitUntil:
+    visible: "Capturar"
+    timeout: 15000
+- assertVisible: "Fotos do Produto"

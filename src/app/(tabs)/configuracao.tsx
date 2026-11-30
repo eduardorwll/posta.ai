@@ -11,10 +11,11 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -30,6 +31,13 @@ import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
 import { AppButton, Badge, Chip, Surface } from '@/components/ui/primitives';
 import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import {
+  fetchChannelsAndWorkerStatus,
+  requestDynamicChannelSession,
+  type CanalSessaoInfo,
+  type CanalVenda,
+  type WorkerStatusInfo,
+} from '@/data/rpaChannels';
 import { testarConexaoApi, type TesteConexaoResult } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
 import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
@@ -59,11 +67,11 @@ const NETWORK_POLICIES: NetworkPolicy[] = [
   'manual',
 ];
 
-const CANAIS_VENDA = [
-  { nome: 'Mercado Livre', modo: 'OAuth2 Oficial', status: 'Planejado (R23)' },
-  { nome: 'Enjoei', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
-  { nome: 'OLX', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
-  { nome: 'Facebook Marketplace', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
+const CANAIS_CONFIG: { id: CanalVenda; nome: string; modo: string }[] = [
+  { id: 'mercado_livre', nome: 'Mercado Livre', modo: 'API Oficial OAuth2' },
+  { id: 'enjoei', nome: 'Enjoei', modo: 'Sessão Persistente Worker' },
+  { id: 'olx', nome: 'OLX', modo: 'Sessão Persistente Worker' },
+  { id: 'facebook_marketplace', nome: 'Facebook Marketplace', modo: 'Sessão Persistente Worker' },
 ];
 
 export default function ConfiguracaoScreen() {
@@ -94,6 +102,58 @@ export default function ConfiguracaoScreen() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TesteConexaoResult | null>(null);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatusInfo>({ online: false });
+  const [channelSessions, setChannelSessions] = useState<Record<CanalVenda, CanalSessaoInfo> | null>(
+    null
+  );
+  const [connectingChannel, setConnectingChannel] = useState<CanalVenda | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchChannelsAndWorkerStatus()
+      .then((res) => {
+        if (!active) return;
+        setWorkerStatus(res.worker);
+        setChannelSessions(res.sessions);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleConnectChannel = async (canal: CanalVenda) => {
+    if (canal === 'mercado_livre') {
+      Alert.alert(
+        'Mercado Livre (OAuth2)',
+        'A integração oficial OAuth2 do Mercado Livre será ativada na Task R23 sem necessidade de cookies/RPA.'
+      );
+      return;
+    }
+
+    if (!workerStatus.tailscaleUrl) {
+      Alert.alert(
+        'Worker RPA Offline',
+        'Inicie `services/rpa-worker` via Docker + `tailscale serve` na sua máquina Linux para abrir o login dinâmico integrado.'
+      );
+      return;
+    }
+
+    setConnectingChannel(canal);
+    try {
+      const { sessionUrl } = await requestDynamicChannelSession(canal, workerStatus.tailscaleUrl);
+      haptic.success();
+      await Linking.openURL(sessionUrl);
+    } catch (err: unknown) {
+      haptic.error();
+      Alert.alert(
+        'Falha ao Conectar Canal',
+        err instanceof Error ? err.message : 'Não foi possível comunicar com o worker via Tailscale.'
+      );
+    } finally {
+      setConnectingChannel(null);
+    }
+  };
 
   const handleLogout = async () => {
     haptic.warning();
@@ -358,35 +418,77 @@ export default function ConfiguracaoScreen() {
             </View>
           </Surface>
 
-          {/* Canais de Venda Integrados */}
+          {/* Canais de Venda Integrados & Coleta Dinâmica de Sessão */}
           <Surface variant="card" style={styles.card}>
-            <View style={styles.sectionHeader}>
-              <HugeiconsIcon
-                icon={ShoppingBag01Icon}
-                size={20}
-                color={palette.primary}
-                strokeWidth={2.1}
+            <View style={styles.sectionHeaderBetween}>
+              <View style={styles.sectionHeader}>
+                <HugeiconsIcon
+                  icon={ShoppingBag01Icon}
+                  size={20}
+                  color={palette.primary}
+                  strokeWidth={2.1}
+                />
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  Canais de Venda & Sessões
+                </Text>
+              </View>
+              <Badge
+                label={workerStatus.online ? 'Worker Online' : 'Worker Offline'}
+                tone={workerStatus.online ? 'success' : 'neutral'}
               />
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                Canais de Venda & Sessões
-              </Text>
             </View>
 
+            <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+              {workerStatus.online
+                ? `Conectado a ${workerStatus.hostname || 'PC Local'} via Tailscale. Cookies ficam apenas no seu PC.`
+                : 'Suba `services/rpa-worker` via Docker + Tailscale para conectar sessões sem armazenar cookies na nuvem.'}
+            </Text>
+
             <View style={styles.channelList}>
-              {CANAIS_VENDA.map((canal) => (
-                <View
-                  key={canal.nome}
-                  style={[
-                    styles.channelRow,
-                    { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
-                  ]}>
-                  <View style={styles.flexOne}>
-                    <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
-                    <Text style={[styles.cardSub, { color: palette.textMuted }]}>{canal.modo}</Text>
-                  </View>
-                  <Badge label={canal.status} tone="lavender" />
-                </View>
-              ))}
+              {CANAIS_CONFIG.map((canal) => {
+                const sessionInfo = channelSessions?.[canal.id];
+                const st = sessionInfo?.status ?? 'desconectado';
+                const tone =
+                  st === 'conectado'
+                    ? 'success'
+                    : st === 'expirado'
+                      ? 'danger'
+                      : st === 'aguardando_login'
+                        ? 'warning'
+                        : 'lavender';
+                const statusLabel =
+                  st === 'conectado'
+                    ? 'Conectado'
+                    : st === 'expirado'
+                      ? 'Expirado'
+                      : st === 'aguardando_login'
+                        ? 'Aguardando…'
+                        : 'Desconectado';
+
+                return (
+                  <Pressable
+                    key={canal.id}
+                    onPress={() => void handleConnectChannel(canal.id)}
+                    disabled={connectingChannel === canal.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Conectar ${canal.nome}`}
+                    style={[
+                      styles.channelRow,
+                      { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
+                    ]}>
+                    <View style={styles.flexOne}>
+                      <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
+                      <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                        {canal.modo} • Toque para {st === 'conectado' ? 'revalidar' : 'conectar'}
+                      </Text>
+                    </View>
+                    <Badge
+                      label={connectingChannel === canal.id ? 'Abrindo…' : statusLabel}
+                      tone={tone}
+                    />
+                  </Pressable>
+                );
+              })}
             </View>
           </Surface>
 

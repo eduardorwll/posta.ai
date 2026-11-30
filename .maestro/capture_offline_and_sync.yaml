@@ -1,0 +1,19 @@
+appId: com.eduardorwll.postaai
+name: Capture Offline & Sync Queue Visibility Flow
+---
+- launchApp
+- assertVisible: "Fotos do Produto"
+- tapOn: "Ex.: Jaqueta Jeans Vintage Levi's Original"
+- inputText: "Jaqueta Teste Offline"
+- tapOn: "Seminovo"
+- tapOn: "0,00"
+- inputText: "149,90"
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      text: "Salvar no Catálogo"
+    direction: DOWN
+- tapOn: "Salvar no Catálogo"
+- assertVisible: "É obrigatório adicionar pelo menos 1 foto do produto."
+- tapOn: "Meus Produtos"
+- assertVisible: "Catálogo offline-first"
