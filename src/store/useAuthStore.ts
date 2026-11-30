@@ -1,19 +1,24 @@
 import { create } from 'zustand';
 import type { Session, User } from '@supabase/supabase-js';
 import { createURL, parse } from 'expo-linking';
+
+import { getCatalogSyncService } from '@/data/catalogService';
+import { runAppLogoutPurge } from '@/data/localPurge';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { useProductStore } from './useProductStore';
 import { useDraftStore } from './useDraftStore';
+import { useProductStore } from './useProductStore';
 
 export interface AuthState {
   user: User | null;
   session: Session | null;
   isInitialized: boolean;
   isLoading: boolean;
+  /** True quando o refresh token expirou involuntariamente (preserva SQLite local para re-login) */
+  sessionExpiredLocked: boolean;
   error: string | null;
 
-  // Ações
   initAuth: () => Promise<() => void>;
+  getPendingUnsyncedCount: () => Promise<number>;
   signInWithEmail: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signUpWithEmail: (
     email: string,
@@ -25,16 +30,19 @@ export interface AuthState {
 }
 
 let authSubscriptionCleanup: (() => void) | null = null;
+let explicitSignOutInProgress = false;
 
 /**
  * Tradutor e sanitizador defensivo de mensagens de erro de autenticação.
- * Converte mensagens técnicas em inglês, erros de gateway e exceções de sintaxe
- * em orientações amigáveis, claras e acionáveis em português.
  */
-export function traduzirErroAuth(err: any): string {
+export function traduzirErroAuth(err: unknown): string {
   if (!err) return 'Ocorreu um erro inesperado. Tente novamente.';
 
-  const rawMsg = typeof err === 'string' ? err : err?.message || err?.msg || err?.error_description || '';
+  const errObj = err as { message?: string; msg?: string; error_description?: string };
+  const rawMsg =
+    typeof err === 'string'
+      ? err
+      : errObj?.message || errObj?.msg || errObj?.error_description || '';
   const msg = rawMsg.toLowerCase();
 
   if (
@@ -69,14 +77,14 @@ export function traduzirErroAuth(err: any): string {
     return 'A senha deve conter no mínimo 6 caracteres.';
   }
 
-  // Diagnósticos enriquecidos gerados pelo middleware customFetch ou gateway de rede
   if (
     rawMsg.includes('HTTP ') ||
     rawMsg.includes('Cloudflare') ||
     rawMsg.includes('Portal Cativo') ||
     rawMsg.includes('Acesso bloqueado') ||
     rawMsg.includes('Rede Wi-Fi interceptou') ||
-    rawMsg.includes('dados móveis')
+    rawMsg.includes('dados móveis') ||
+    rawMsg.includes('Tempo limite excedido')
   ) {
     return rawMsg;
   }
@@ -101,26 +109,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   session: null,
   isInitialized: false,
   isLoading: false,
+  sessionExpiredLocked: false,
   error: null,
 
   initAuth: async () => {
-    // Se não estiver configurado o Supabase, marcamos como inicializado para não travar a UI
     if (!isSupabaseConfigured) {
       set({ isInitialized: true });
       return () => {};
     }
 
-    // Se já houver uma subscription ativa, limpa a anterior antes de recriar
     if (authSubscriptionCleanup) {
       authSubscriptionCleanup();
       authSubscriptionCleanup = null;
     }
 
     try {
-      // 1. Hidratação da sessão a partir do armazenamento persistente (AsyncStorage)
-      const { data: { session }, error } = await supabase.auth.getSession();
+      const {
+        data: { session },
+        error,
+      } = await supabase.auth.getSession();
       if (!error && session) {
-        set({ session, user: session.user, isInitialized: true });
+        set({
+          session,
+          user: session.user,
+          isInitialized: true,
+          sessionExpiredLocked: false,
+        });
       } else {
         set({ session: null, user: null, isInitialized: true });
       }
@@ -128,14 +142,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ session: null, user: null, isInitialized: true });
     }
 
-    // 2. Registro do listener reativo de alterações de estado de autenticação
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      // Proteção contra perda de dados offline: se SIGNED_OUT veio de expiração involuntária
+      // de refresh token (não de signOut explícito), NÃO purga SQLite local!
+      const wasInvoluntaryExpiry =
+        event === 'SIGNED_OUT' && !explicitSignOutInProgress && Boolean(get().user);
+
       set({
         session,
         user: session?.user ?? null,
         isInitialized: true,
+        sessionExpiredLocked: wasInvoluntaryExpiry ? true : Boolean(session) ? false : get().sessionExpiredLocked,
       });
     });
 
@@ -144,6 +163,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     };
 
     return authSubscriptionCleanup;
+  },
+
+  getPendingUnsyncedCount: async () => {
+    const userId = get().user?.id;
+    if (!userId) return 0;
+    try {
+      const service = await getCatalogSyncService();
+      return await service.getUnsyncedCount(userId);
+    } catch {
+      return 0;
+    }
   },
 
   signInWithEmail: async (email, password) => {
@@ -170,12 +200,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({
         session: data.session,
         user: data.user,
+        sessionExpiredLocked: false,
         isLoading: false,
         error: null,
       });
 
       return { success: true };
-    } catch (err: any) {
+    } catch (err) {
       const msg = traduzirErroAuth(err);
       set({ error: msg, isLoading: false });
       return { success: false, error: msg };
@@ -208,12 +239,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return { success: false, error: friendlyError };
       }
 
-      // Se a confirmação de e-mail estiver ativa no projeto Supabase, data.session virá nula
       const requiresEmailConfirmation = !data.session;
 
       set({
         session: data.session,
         user: data.user,
+        sessionExpiredLocked: false,
         isLoading: false,
         error: null,
       });
@@ -222,7 +253,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         success: true,
         requiresEmailConfirmation,
       };
-    } catch (err: any) {
+    } catch (err) {
       const msg = traduzirErroAuth(err);
       set({ error: msg, isLoading: false });
       return { success: false, error: msg };
@@ -230,23 +261,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signOut: async () => {
+    explicitSignOutInProgress = true;
     set({ isLoading: true });
     try {
       await supabase.auth.signOut();
     } catch {
       // Ignora falha de rede ao deslogar para não reter usuário preso na tela
     } finally {
-      // Limpeza atômica incondicional de produtos e rascunhos locais
-      try {
+      // Purga completa e ordenada: aborta syncs, limpa cache expo-image,
+      // remove media_queue/, trunca SQLite WAL + VACUUM e limpa Zustand
+      await runAppLogoutPurge(() => {
         useProductStore.getState().resetProdutos();
         useDraftStore.getState().clearDraft();
-      } catch {
-        // Guarda defensiva
-      }
+      });
 
+      explicitSignOutInProgress = false;
       set({
         user: null,
         session: null,
+        sessionExpiredLocked: false,
         isLoading: false,
         error: null,
       });
@@ -271,7 +304,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isLoading: true, error: null });
 
     try {
-      // 1. Caso Implicit Flow (hash params: #access_token=...&refresh_token=...)
       if (url.includes('#')) {
         const hashPart = url.substring(url.indexOf('#') + 1);
         const params = new URLSearchParams(hashPart);
@@ -293,6 +325,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           set({
             session: data.session,
             user: data.session?.user ?? data.user ?? null,
+            sessionExpiredLocked: false,
             isLoading: false,
             error: null,
           });
@@ -300,7 +333,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
       }
 
-      // 2. Caso PKCE Flow (?code=...) ou Token Hash (?token_hash=...&type=...)
       const parsed = parse(url);
       const code = parsed.queryParams?.code;
       if (typeof code === 'string') {
@@ -314,6 +346,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({
           session: data.session,
           user: data.session?.user ?? data.user ?? null,
+          sessionExpiredLocked: false,
           isLoading: false,
           error: null,
         });
@@ -325,7 +358,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (typeof token_hash === 'string') {
         const { data, error } = await supabase.auth.verifyOtp({
           token_hash,
-          type: (type as any) || 'email',
+          type: (type as 'email' | 'signup' | 'recovery' | 'invite' | 'magiclink') || 'email',
         });
 
         if (error) {
@@ -337,6 +370,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({
           session: data.session,
           user: data.session?.user ?? data.user ?? null,
+          sessionExpiredLocked: false,
           isLoading: false,
           error: null,
         });
@@ -345,14 +379,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       set({ isLoading: false });
       return { success: false };
-    } catch (err: any) {
+    } catch (err) {
       const msg = traduzirErroAuth(err);
       set({ error: msg, isLoading: false });
       return { success: false, error: msg };
     }
   },
 
-  clearError: () => {
-    set({ error: null });
-  },
+  clearError: () => set({ error: null }),
 }));

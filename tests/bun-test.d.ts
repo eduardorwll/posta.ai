@@ -32,3 +32,18 @@ declare module 'bun:test' {
 
   export function expect<T>(actual: T): Matchers<T>;
 }
+
+declare module 'bun:sqlite' {
+  export class Statement<ReturnType = unknown> {
+    all(...params: unknown[]): ReturnType[];
+    get(...params: unknown[]): ReturnType | null;
+    run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
+  }
+
+  export class Database {
+    constructor(filename?: string, options?: { create?: boolean; readwrite?: boolean });
+    exec(sql: string): void;
+    query<ReturnType = unknown>(sql: string): Statement<ReturnType>;
+    close(): void;
+  }
+}

@@ -1,40 +1,93 @@
 import { create } from 'zustand';
 
-import type { Produto } from '@/types/product';
 import {
-  enviarProduto,
-  obterProdutos,
-  enriquecerProdutoComIa,
-  atualizarProduto as apiAtualizarProduto,
-  removerProduto as apiRemoverProduto,
-  type EnviarProdutoParams,
-} from '@/lib/api';
+  getCatalogSyncService,
+  type CreateLocalProductInput,
+  type SyncRunSummary,
+} from '@/data/catalogService';
+import type { QueueDiagnosticItem } from '@/data/localDb';
+import { getLastNetworkSnapshot, refreshNetworkSnapshot } from '@/data/networkMonitor';
+import type { NetworkSnapshot, SyncTriggerOptions } from '@/domain/syncPolicy';
+import { supabase } from '@/lib/supabase';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import type { Produto } from '@/types/product';
 
-export type NovoProduto = Pick<Produto, 'nome' | 'condicao' | 'categoria' | 'fotos' | 'observacoes_usuario' | 'preco_usuario'>;
+export type EnviarProdutoParams = Omit<CreateLocalProductInput, 'requestAi' | 'tomVoz'>;
+export type NovoProduto = Pick<
+  Produto,
+  'nome' | 'condicao' | 'categoria' | 'fotos' | 'observacoes_usuario' | 'preco_usuario'
+>;
 
 interface ProductState {
   produtos: Produto[];
   isLoading: boolean;
+  isSyncing: boolean;
+  unsyncedCount: number;
+  blockedReason: string | null;
+  lastSyncError: string | null;
+  queueDiagnostics: QueueDiagnosticItem[];
+  networkSnapshot: NetworkSnapshot;
   error: string | null;
+
+  setNetworkSnapshot: (snapshot: NetworkSnapshot) => void;
   fetchProdutos: () => Promise<void>;
-  cadastrarProduto: (produto: EnviarProdutoParams) => Promise<Produto>;
+  syncNow: (options?: SyncTriggerOptions) => Promise<SyncRunSummary | null>;
+  refreshDiagnostics: () => Promise<void>;
+  cadastrarProduto: (produto: EnviarProdutoParams, requestAi?: boolean) => Promise<Produto>;
   atualizarProduto: (id: string, dados: Partial<Produto>) => Promise<Produto>;
+  aprovarProduto: (id: string) => Promise<Produto>;
   removerProduto: (id: string, fotos?: string[]) => Promise<void>;
   enriquecerProduto: (produtoId: string) => Promise<void>;
   clearError: () => void;
   resetProdutos: () => void;
 }
 
+async function resolveActiveUserId(): Promise<string | null> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return session?.user?.id ?? null;
+}
+
 export const useProductStore = create<ProductState>((set, get) => ({
   produtos: [],
   isLoading: false,
+  isSyncing: false,
+  unsyncedCount: 0,
+  blockedReason: null,
+  lastSyncError: null,
+  queueDiagnostics: [],
+  networkSnapshot: getLastNetworkSnapshot(),
   error: null,
+
+  setNetworkSnapshot: (networkSnapshot) => set({ networkSnapshot }),
 
   fetchProdutos: async () => {
     set({ isLoading: true, error: null });
     try {
-      const produtos = await obterProdutos();
-      set({ produtos, isLoading: false });
+      const userId = await resolveActiveUserId();
+      if (!userId) {
+        set({ produtos: [], unsyncedCount: 0, queueDiagnostics: [], isLoading: false });
+        return;
+      }
+
+      const service = await getCatalogSyncService();
+      // 1. Carga instantânea a partir do SQLite local (< 30ms)
+      const [localProdutos, unsyncedCount, queueDiagnostics] = await Promise.all([
+        service.listProducts(userId),
+        service.getUnsyncedCount(userId),
+        service.getQueueDiagnostics(userId),
+      ]);
+
+      set({
+        produtos: localProdutos,
+        unsyncedCount,
+        queueDiagnostics,
+        isLoading: false,
+      });
+
+      // 2. Dispara sincronização em segundo plano respeitando a política de rede do usuário
+      void get().syncNow();
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Erro ao carregar produtos';
       set({ error: errorMessage, isLoading: false });
@@ -42,14 +95,84 @@ export const useProductStore = create<ProductState>((set, get) => ({
     }
   },
 
-  cadastrarProduto: async (produto: EnviarProdutoParams) => {
+  syncNow: async (options = {}) => {
+    const userId = await resolveActiveUserId();
+    if (!userId) return null;
+
+    set({ isSyncing: true });
+    try {
+      const [service, net] = await Promise.all([
+        getCatalogSyncService(),
+        refreshNetworkSnapshot(),
+      ]);
+      const { networkPolicy } = useSettingsStore.getState();
+
+      const summary = await service.syncNow(userId, networkPolicy, net, options);
+      const [produtos, queueDiagnostics] = await Promise.all([
+        service.listProducts(userId),
+        service.getQueueDiagnostics(userId),
+      ]);
+
+      set({
+        produtos,
+        networkSnapshot: net,
+        unsyncedCount: summary.pendingCount,
+        blockedReason: summary.blockedReason,
+        lastSyncError: summary.lastError,
+        queueDiagnostics,
+        isSyncing: false,
+      });
+
+      return summary;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Falha na sincronização';
+      set({ lastSyncError: msg, isSyncing: false });
+      return null;
+    }
+  },
+
+  refreshDiagnostics: async () => {
+    const userId = await resolveActiveUserId();
+    if (!userId) return;
+    const service = await getCatalogSyncService();
+    const [unsyncedCount, queueDiagnostics] = await Promise.all([
+      service.getUnsyncedCount(userId),
+      service.getQueueDiagnostics(userId),
+    ]);
+    set({ unsyncedCount, queueDiagnostics });
+  },
+
+  cadastrarProduto: async (produto, requestAi = true) => {
     set({ isLoading: true, error: null });
     try {
-      const novoProduto = await enviarProduto(produto);
-      set((state) => ({
-        produtos: [novoProduto, ...state.produtos],
+      const userId = await resolveActiveUserId();
+      if (!userId) {
+        throw new Error('Sessão expirada. Entre novamente para cadastrar o produto.');
+      }
+
+      const { tomVoz } = useSettingsStore.getState();
+      const service = await getCatalogSyncService();
+      const novoProduto = await service.createLocalProduct(userId, {
+        ...produto,
+        requestAi,
+        tomVoz,
+      });
+
+      const [produtos, unsyncedCount, queueDiagnostics] = await Promise.all([
+        service.listProducts(userId),
+        service.getUnsyncedCount(userId),
+        service.getQueueDiagnostics(userId),
+      ]);
+
+      set({
+        produtos,
+        unsyncedCount,
+        queueDiagnostics,
         isLoading: false,
-      }));
+      });
+
+      // Tenta sincronizar imediatamente conforme política de rede (sem travar a UI)
+      void get().syncNow();
       return novoProduto;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Erro ao cadastrar produto';
@@ -58,15 +181,31 @@ export const useProductStore = create<ProductState>((set, get) => ({
     }
   },
 
-  atualizarProduto: async (id: string, dados: Partial<Produto>) => {
+  atualizarProduto: async (id, dados) => {
     set({ isLoading: true, error: null });
     try {
-      const produtoAtualizado = await apiAtualizarProduto(id, dados);
-      set((state) => ({
-        produtos: state.produtos.map((p) => (p.id === id ? produtoAtualizado : p)),
+      const userId = await resolveActiveUserId();
+      if (!userId) {
+        throw new Error('Sessão expirada. Entre novamente para atualizar o produto.');
+      }
+
+      const service = await getCatalogSyncService();
+      const atualizado = await service.updateLocalProduct(userId, id, dados);
+      const [produtos, unsyncedCount, queueDiagnostics] = await Promise.all([
+        service.listProducts(userId),
+        service.getUnsyncedCount(userId),
+        service.getQueueDiagnostics(userId),
+      ]);
+
+      set({
+        produtos,
+        unsyncedCount,
+        queueDiagnostics,
         isLoading: false,
-      }));
-      return produtoAtualizado;
+      });
+
+      void get().syncNow();
+      return atualizado;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Erro ao atualizar produto';
       set({ error: errorMessage, isLoading: false });
@@ -74,14 +213,34 @@ export const useProductStore = create<ProductState>((set, get) => ({
     }
   },
 
-  removerProduto: async (id: string, fotos?: string[]) => {
+  aprovarProduto: async (id) => {
+    return get().atualizarProduto(id, { status: 'pronto' });
+  },
+
+  removerProduto: async (id) => {
     set({ isLoading: true, error: null });
     try {
-      await apiRemoverProduto(id, fotos);
-      set((state) => ({
-        produtos: state.produtos.filter((p) => p.id !== id),
+      const userId = await resolveActiveUserId();
+      if (!userId) {
+        throw new Error('Sessão expirada. Entre novamente para excluir o produto.');
+      }
+
+      const service = await getCatalogSyncService();
+      await service.deleteLocalProduct(userId, id);
+      const [produtos, unsyncedCount, queueDiagnostics] = await Promise.all([
+        service.listProducts(userId),
+        service.getUnsyncedCount(userId),
+        service.getQueueDiagnostics(userId),
+      ]);
+
+      set({
+        produtos,
+        unsyncedCount,
+        queueDiagnostics,
         isLoading: false,
-      }));
+      });
+
+      void get().syncNow();
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Erro ao remover produto';
       set({ error: errorMessage, isLoading: false });
@@ -89,48 +248,33 @@ export const useProductStore = create<ProductState>((set, get) => ({
     }
   },
 
-  enriquecerProduto: async (produtoId: string) => {
-    // 1. Marca o produto localmente como 'processando_ia'
+  enriquecerProduto: async (produtoId) => {
+    const userId = await resolveActiveUserId();
+    if (!userId) return;
+
+    const { tomVoz } = useSettingsStore.getState();
+    const service = await getCatalogSyncService();
+
     set((state) => ({
       produtos: state.produtos.map((p) =>
         p.id === produtoId ? { ...p, status: 'processando_ia' as const } : p
       ),
     }));
 
-    try {
-      const res = await enriquecerProdutoComIa(produtoId);
-      if (res.success && res.resultado) {
-        // 2. Atualiza localmente com os dados gerados pela IA
-        set((state) => ({
-          produtos: state.produtos.map((p) =>
-            p.id === produtoId
-              ? {
-                  ...p,
-                  nome: res.resultado?.nome || p.nome,
-                  descricao_curta: res.resultado?.descricao_curta || p.descricao_curta,
-                  descricao_longa: res.resultado?.descricao_longa || p.descricao_longa,
-                  status: 'pronto' as const,
-                }
-              : p
-          ),
-        }));
-      } else {
-        // Em caso de indisponibilidade da IA, reverte para 'pendente'
-        set((state) => ({
-          produtos: state.produtos.map((p) =>
-            p.id === produtoId ? { ...p, status: 'pendente' as const } : p
-          ),
-        }));
-      }
-    } catch {
-      set((state) => ({
-        produtos: state.produtos.map((p) =>
-          p.id === produtoId ? { ...p, status: 'pendente' as const } : p
-        ),
-      }));
-    }
+    await service.enqueueAiEnrichment(userId, produtoId, tomVoz);
+    await get().syncNow({ manualTrigger: true });
   },
 
   clearError: () => set({ error: null }),
-  resetProdutos: () => set({ produtos: [], isLoading: false, error: null }),
+  resetProdutos: () =>
+    set({
+      produtos: [],
+      isLoading: false,
+      isSyncing: false,
+      unsyncedCount: 0,
+      blockedReason: null,
+      lastSyncError: null,
+      queueDiagnostics: [],
+      error: null,
+    }),
 }));
