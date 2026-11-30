@@ -1,85 +1,127 @@
+import {
+  Alert02Icon,
+  CheckmarkCircle02Icon,
+  CloudIcon,
+  Database01Icon,
+  Logout03Icon,
+  RefreshIcon,
+  Settings01Icon,
+  ShoppingBag01Icon,
+  SparklesIcon,
+  UserIcon,
+} from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react-native';
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Alert } from 'react-native';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useThemeStore, ThemeMode } from '@/store/useThemeStore';
-import { useAuthStore } from '@/store/useAuthStore';
-import { testarConexaoApi, TesteConexaoResult } from '@/lib/api';
-import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
+
 import { AppHeader } from '@/components/AppHeader';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
-import { HugeiconsIcon } from '@hugeicons/react-native';
-import {
-  CheckmarkCircle02Icon,
-  Alert02Icon,
-  RefreshIcon,
-  CloudIcon,
-  Settings01Icon,
-  SparklesIcon,
-  ShoppingBag01Icon,
-  Database01Icon,
-  UserIcon,
-  Logout03Icon,
-} from '@hugeicons/core-free-icons';
-import { MaxContentWidth, useAppTheme, Spacing } from '@/constants/theme';
+import { SyncQueueSheet } from '@/components/SyncQueueSheet';
+import { AppButton, Badge, Chip, Surface } from '@/components/ui/primitives';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import { testarConexaoApi, type TesteConexaoResult } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
+import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
+import { useAuthStore } from '@/store/useAuthStore';
+import { useProductStore } from '@/store/useProductStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import { useThemeStore, type ThemeMode } from '@/store/useThemeStore';
+import { Radii } from '@/theme/tokens';
+import {
+  NETWORK_POLICY_LABELS,
+  type AiVoiceTone,
+  type NetworkPolicy,
+} from '@/types/product';
+
+const THEME_OPTIONS: { label: string; value: ThemeMode }[] = [
+  { label: 'Claro', value: 'light' },
+  { label: 'Escuro', value: 'dark' },
+  { label: 'Automático', value: 'system' },
+];
+
+const VOICE_TONES: AiVoiceTone[] = ['Direto', 'Brechó', 'Detalhado'];
+
+const NETWORK_POLICIES: NetworkPolicy[] = [
+  'hybrid',
+  'wifi_only',
+  'wifi_and_cellular',
+  'manual',
+];
+
+const CANAIS_VENDA = [
+  { nome: 'Mercado Livre', modo: 'OAuth2 Oficial', status: 'Planejado (R23)' },
+  { nome: 'Enjoei', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
+  { nome: 'OLX', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
+  { nome: 'Facebook Marketplace', modo: 'Sessão Worker RPA', status: 'Planejado (R22)' },
+];
 
 export default function ConfiguracaoScreen() {
   const insets = useSafeAreaInsets();
-  const { themeMode, setThemeMode } = useThemeStore();
   const { palette } = useAppTheme();
-  const user = useAuthStore((state) => state.user);
-  const signOut = useAuthStore((state) => state.signOut);
-  const isAuthLoading = useAuthStore((state) => state.isLoading);
 
-  const handleLogout = () => {
-    haptic.warning();
-    Alert.alert(
-      'Encerrar Sessão',
-      'Deseja realmente sair da sua conta de vendedor?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Sair da Conta',
-          style: 'destructive',
-          onPress: async () => {
-            haptic.light();
-            await signOut();
-          },
-        },
-      ]
-    );
-  };
+  const { themeMode, setThemeMode } = useThemeStore();
+  const {
+    networkPolicy,
+    reduceMotion,
+    tomVoz,
+    sugestaoPreco,
+    setNetworkPolicy,
+    setReduceMotion,
+    setTomVoz,
+    setSugestaoPreco,
+  } = useSettingsStore();
 
-  // States
-  const [tomVoz, setTomVoz] = useState<'Direto' | 'Brechó' | 'Detalhado'>('Brechó');
-  const [sugestaoPreco, setSugestaoPreco] = useState(true);
+  const user = useAuthStore((s) => s.user);
+  const signOut = useAuthStore((s) => s.signOut);
+  const getPendingUnsyncedCount = useAuthStore((s) => s.getPendingUnsyncedCount);
+  const isAuthLoading = useAuthStore((s) => s.isLoading);
+
+  const unsyncedCount = useProductStore((s) => s.unsyncedCount);
+  const network = useProductStore((s) => s.networkSnapshot);
+  const syncNow = useProductStore((s) => s.syncNow);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TesteConexaoResult | null>(null);
+  const [isQueueOpen, setIsQueueOpen] = useState(false);
 
-  const handleThemeChange = (mode: ThemeMode) => {
-    haptic.selection();
-    setThemeMode(mode);
-  };
+  const handleLogout = async () => {
+    haptic.warning();
+    const pending = await getPendingUnsyncedCount();
+    const warningMsg =
+      pending > 0
+        ? `Atenção: você possui ${pending} item(ns)/foto(s) ainda não sincronizados no SQLite local. Ao encerrar a sessão, esses dados locais serão apagados por segurança.`
+        : 'Deseja realmente sair da sua conta de vendedor? Todos os dados locais serão limpos.';
 
-  const handleTomVozChange = (tom: 'Direto' | 'Brechó' | 'Detalhado') => {
-    haptic.selection();
-    setTomVoz(tom);
-  };
-
-  const handleToggleSugestao = () => {
-    haptic.selection();
-    setSugestaoPreco(!sugestaoPreco);
+    Alert.alert('Encerrar Sessão', warningMsg, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: pending > 0 ? 'Sair e Apagar Pendências' : 'Sair da Conta',
+        style: 'destructive',
+        onPress: async () => {
+          haptic.light();
+          await signOut();
+        },
+      },
+    ]);
   };
 
   const handleTest = async () => {
-    haptic.light();
     setTesting(true);
     setTestResult(null);
     const result = await testarConexaoApi();
     setTestResult(result);
     setTesting(false);
-
     if (result.success) {
       haptic.success();
     } else {
@@ -87,14 +129,6 @@ export default function ConfiguracaoScreen() {
     }
   };
 
-  const canaisVenda = [
-    { nome: 'Enjoei', status: 'Em breve' },
-    { nome: 'Mercado Livre', status: 'Em breve' },
-    { nome: 'Facebook Marketplace', status: 'Em breve' },
-    { nome: 'OLX', status: 'Em breve' },
-  ];
-
-  // Friendly host presentation
   const displayHost = supabaseUrl
     ? supabaseUrl.replace(/^https?:\/\//, '')
     : 'Não configurado (.env)';
@@ -105,281 +139,501 @@ export default function ConfiguracaoScreen() {
       style={{ backgroundColor: palette.background }}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          paddingTop: insets.top + Spacing.three,
-          paddingBottom: insets.bottom + Spacing.four,
-          paddingHorizontal: Spacing.four,
-          maxWidth: MaxContentWidth,
-          width: '100%',
-          alignSelf: 'center',
-        }}
-        showsVerticalScrollIndicator={false}>
-        <AppHeader subtitle="Configurações e Preferências" />
-        <View style={{ height: Spacing.three }} />
+        style={[styles.root, { backgroundColor: palette.background }]}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scroll,
+            {
+              paddingTop: insets.top + Spacing.three,
+              paddingBottom: insets.bottom + Spacing.five,
+            },
+          ]}
+          showsVerticalScrollIndicator={false}>
+          <AppHeader subtitle="Preferências, sincronização offline-first e canais" />
 
-        {/* Seção Perfil do Vendedor */}
-        <View style={{ backgroundColor: palette.surface, borderColor: palette.border }} className="rounded-2xl p-4 mb-4 border">
-          <View className="flex-row items-center justify-between mb-3">
-            <View className="flex-row items-center flex-1 mr-2">
-              <View
-                style={{ backgroundColor: `${palette.highlight}20` }}
-                className="w-10 h-10 rounded-full items-center justify-center mr-3"
-              >
-                <HugeiconsIcon icon={UserIcon} size={20} color={palette.highlight} strokeWidth={2} />
+          {/* Perfil do Vendedor */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.profileRow}>
+              <View style={[styles.avatar, { backgroundColor: palette.pastelMint }]}>
+                <HugeiconsIcon
+                  icon={UserIcon}
+                  size={20}
+                  color={palette.onPastelMint}
+                  strokeWidth={2.2}
+                />
               </View>
-              <View className="flex-1">
-                <Text style={{ color: palette.headline }} className="font-bold text-base" numberOfLines={1}>
+              <View style={styles.flexOne}>
+                <Text numberOfLines={1} style={[styles.cardTitle, { color: palette.text }]}>
                   {user?.email || 'Vendedor Conectado'}
                 </Text>
-                <Text style={{ color: palette.paragraph }} className="text-xs">
-                  Conta de vendedor ativa
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                  Isolamento local SQLite + RLS ativo
                 </Text>
               </View>
+              <Badge label="Ativo" tone="success" />
             </View>
-            <View
-              style={{
-                backgroundColor: `${palette.success}20`,
-                borderColor: `${palette.success}40`,
-              }}
-              className="px-2.5 py-1 rounded-full border flex-row items-center"
-            >
-              <HugeiconsIcon icon={CheckmarkCircle02Icon} size={12} color={palette.success} strokeWidth={2.5} />
-              <Text style={{ color: palette.success }} className="text-[10px] font-bold ml-1">
-                Autenticado
-              </Text>
-            </View>
-          </View>
 
-          <TouchableOpacity
-            onPress={handleLogout}
-            disabled={isAuthLoading}
-            style={{
-              backgroundColor: `${palette.tertiary}15`,
-              borderColor: `${palette.tertiary}35`,
-            }}
-            className="rounded-xl py-2.5 px-4 items-center justify-center flex-row border active:opacity-75"
-          >
-            {isAuthLoading ? (
-              <ActivityIndicator size="small" color={palette.tertiary} />
-            ) : (
-              <>
-                <HugeiconsIcon icon={Logout03Icon} size={18} color={palette.tertiary} strokeWidth={2} />
-                <Text style={{ color: palette.tertiary }} className="font-bold ml-2 text-sm">
-                  Encerrar Sessão
-                </Text>
-              </>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {/* Seção Aparência */}
-        <View style={{ backgroundColor: palette.surface, borderColor: palette.border }} className="rounded-2xl p-4 mb-4 border">
-          <View className="flex-row items-center mb-3">
-            <HugeiconsIcon icon={Settings01Icon} size={22} color={palette.highlight} strokeWidth={2} />
-            <Text style={{ color: palette.headline }} className="font-bold text-base ml-2">Aparência</Text>
-          </View>
-          <Text style={{ color: palette.paragraph }} className="text-sm mb-3">Escolha o tema visual do aplicativo.</Text>
-          <View className="flex-row gap-2">
-            {[
-              { label: 'Escuro', value: 'dark' },
-              { label: 'Claro', value: 'light' },
-              { label: 'Automático', value: 'system' },
-            ].map((item) => {
-              const isSelected = themeMode === item.value;
-              return (
-                <TouchableOpacity
-                  key={item.value}
-                  onPress={() => handleThemeChange(item.value as ThemeMode)}
-                  style={{
-                    backgroundColor: isSelected ? palette.highlight : palette.background,
-                    borderColor: isSelected ? palette.highlight : palette.border,
-                  }}
-                  className="flex-1 py-2.5 rounded-xl border items-center active:opacity-75"
-                >
-                  <Text
-                    style={{
-                      color: isSelected ? palette.onHighlight : palette.paragraph,
-                    }}
-                    className={`text-xs ${isSelected ? 'font-bold' : 'font-semibold'}`}
-                  >
-                    {item.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* Seção Criação de Anúncios / IA */}
-        <View style={{ backgroundColor: palette.surface, borderColor: palette.border }} className="rounded-2xl p-4 mb-4 border">
-          <View className="flex-row items-center mb-3">
-            <HugeiconsIcon icon={SparklesIcon} size={22} color={palette.highlight} strokeWidth={2} />
-            <Text style={{ color: palette.headline }} className="font-bold text-base ml-2">Criação de Anúncios & IA</Text>
-          </View>
-          <Text style={{ color: palette.paragraph }} className="text-sm mb-3">Tom de voz para geração automática de descrições:</Text>
-          <View className="flex-row gap-2 mb-4">
-            {(['Direto', 'Brechó', 'Detalhado'] as const).map((tom) => {
-              const isSelected = tomVoz === tom;
-              return (
-                <TouchableOpacity
-                  key={tom}
-                  onPress={() => handleTomVozChange(tom)}
-                  style={{
-                    backgroundColor: isSelected ? palette.highlight : palette.background,
-                    borderColor: isSelected ? palette.highlight : palette.border,
-                  }}
-                  className="flex-1 py-2 rounded-xl border items-center active:opacity-75"
-                >
-                  <Text
-                    style={{
-                      color: isSelected ? palette.onHighlight : palette.paragraph,
-                    }}
-                    className={`text-xs ${isSelected ? 'font-bold' : 'font-semibold'}`}
-                  >
-                    {tom}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <TouchableOpacity
-            onPress={handleToggleSugestao}
-            style={{ backgroundColor: palette.background, borderColor: palette.border }}
-            className="flex-row items-center justify-between p-3 rounded-xl border active:opacity-75"
-          >
-            <Text style={{ color: palette.headline }} className="text-sm font-medium">Sugestão de Preço de Mercado</Text>
-            <View
-              style={{
-                backgroundColor: sugestaoPreco ? palette.highlight : 'transparent',
-                borderColor: sugestaoPreco ? palette.highlight : palette.border,
-              }}
-              className="w-6 h-6 rounded-lg items-center justify-center border"
-            >
-              {sugestaoPreco && <HugeiconsIcon icon={CheckmarkCircle02Icon} size={16} color={palette.onHighlight} strokeWidth={2.5} />}
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        {/* Seção Canais de Venda */}
-        <View style={{ backgroundColor: palette.surface, borderColor: palette.border }} className="rounded-2xl p-4 mb-4 border">
-          <View className="flex-row items-center mb-3">
-            <HugeiconsIcon icon={ShoppingBag01Icon} size={22} color={palette.highlight} strokeWidth={2} />
-            <Text style={{ color: palette.headline }} className="font-bold text-base ml-2">Canais de Venda Integrados</Text>
-          </View>
-          <Text style={{ color: palette.paragraph }} className="text-sm mb-3">Plataformas de publicação multi-canal:</Text>
-          <View className="gap-2">
-            {canaisVenda.map((canal) => (
-              <View key={canal.nome} style={{ backgroundColor: palette.background, borderColor: palette.border }} className="flex-row items-center justify-between px-3 py-2.5 rounded-xl border">
-                <Text style={{ color: palette.headline }} className="text-sm font-medium">{canal.nome}</Text>
-                <View style={{ backgroundColor: `${palette.highlight}20`, borderColor: `${palette.highlight}40` }} className="px-2.5 py-1 rounded-full border">
-                  <Text style={{ color: palette.highlight }} className="text-[10px] font-bold">{canal.status}</Text>
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* Seção Backend Serverless (Supabase Cloud) */}
-        <View style={{ backgroundColor: palette.surface, borderColor: palette.border }} className="rounded-2xl p-4 mb-4 border">
-          <View className="flex-row items-center justify-between mb-3">
-            <View className="flex-row items-center">
-              <HugeiconsIcon icon={CloudIcon} size={22} color={palette.highlight} strokeWidth={2} />
-              <Text style={{ color: palette.headline }} className="font-bold text-base ml-2">Nuvem & Banco de Dados</Text>
-            </View>
-            <View
-              style={{
-                backgroundColor: isSupabaseConfigured ? `${palette.success}20` : `${palette.warning}20`,
-                borderColor: isSupabaseConfigured ? `${palette.success}40` : `${palette.warning}40`,
-              }}
-              className="px-2.5 py-1 rounded-full border flex-row items-center"
-            >
-              <HugeiconsIcon
-                icon={isSupabaseConfigured ? CheckmarkCircle02Icon : Alert02Icon}
-                size={12}
-                color={isSupabaseConfigured ? palette.success : palette.warning}
-                strokeWidth={2.5}
-              />
-              <Text
-                style={{ color: isSupabaseConfigured ? palette.success : palette.warning }}
-                className="text-[10px] font-bold ml-1"
-              >
-                {isSupabaseConfigured ? 'Supabase Conectado' : 'Configuração Pendente'}
-              </Text>
-            </View>
-          </View>
-
-          <Text style={{ color: palette.paragraph }} className="text-xs mb-3">
-            Arquitetura serverless conectada diretamente ao Supabase (PostgREST + Storage CDN).
-          </Text>
-
-          <View style={{ backgroundColor: palette.background, borderColor: palette.border }} className="p-3 rounded-xl border mb-3">
-            <View className="flex-row items-center mb-1">
-              <HugeiconsIcon icon={Database01Icon} size={16} color={palette.paragraphMuted} strokeWidth={2} />
-              <Text style={{ color: palette.paragraphMuted }} className="text-xs ml-1.5 font-medium">Endpoint Ativo</Text>
-            </View>
-            <Text style={{ color: palette.headline }} className="text-xs font-mono select-all">
-              {displayHost}
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            onPress={handleTest}
-            disabled={testing}
-            style={{ backgroundColor: palette.highlight }}
-            className="rounded-xl py-3 items-center justify-center flex-row shadow-sm active:opacity-85"
-          >
-            {testing ? (
-              <ActivityIndicator size="small" color={palette.onHighlight} />
-            ) : (
-              <>
-                <HugeiconsIcon icon={RefreshIcon} size={18} color={palette.onHighlight} strokeWidth={2} />
-                <Text style={{ color: palette.onHighlight }} className="font-bold ml-2">
-                  Testar Conexão Cloud
-                </Text>
-              </>
-            )}
-          </TouchableOpacity>
-
-          {testResult && (
-            <View
-              style={{
-                backgroundColor: palette.background,
-                borderColor: testResult.success ? palette.success : palette.danger,
-              }}
-              className="rounded-xl p-3 mt-3 border"
-            >
-              <View className="flex-row items-center mb-1">
+            <AppButton
+              label="Encerrar Sessão"
+              variant="danger"
+              compact
+              loading={isAuthLoading}
+              icon={
                 <HugeiconsIcon
-                  icon={testResult.success ? CheckmarkCircle02Icon : Alert02Icon}
+                  icon={Logout03Icon}
                   size={18}
-                  color={testResult.success ? palette.success : palette.danger}
-                  strokeWidth={2}
+                  color={palette.dangerText}
+                  strokeWidth={2.2}
                 />
-                <Text
-                  style={{ color: testResult.success ? palette.success : palette.danger }}
-                  className="font-bold text-sm ml-2">
-                  {testResult.success ? 'Conexão Estabelecida' : 'Falha na Conexão'}
+              }
+              onPress={handleLogout}
+            />
+          </Surface>
+
+          {/* Sincronização & Política de Rede (Wi-Fi / Dados Móveis) */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <HugeiconsIcon icon={CloudIcon} size={20} color={palette.primary} strokeWidth={2.1} />
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                Sincronização & Dados Móveis
+              </Text>
+            </View>
+            <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+              Rede atual: {network.isConnected ? network.transport.toUpperCase() : 'OFFLINE'}
+              {network.isMetered ? ' (medida)' : ''} • {unsyncedCount} pendência(s) na fila
+            </Text>
+
+            <View style={styles.policyList}>
+              {NETWORK_POLICIES.map((policy) => {
+                const selected = networkPolicy === policy;
+                const info = NETWORK_POLICY_LABELS[policy];
+                return (
+                  <Pressable
+                    key={policy}
+                    onPress={() => {
+                      haptic.selection();
+                      setNetworkPolicy(policy);
+                      void syncNow();
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    style={[
+                      styles.policyOption,
+                      {
+                        backgroundColor: selected ? palette.pastelMint : palette.surfaceSubtle,
+                        borderColor: selected ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <View style={styles.flexOne}>
+                      <Text
+                        style={[
+                          styles.policyTitle,
+                          { color: selected ? palette.onPastelMint : palette.text },
+                        ]}>
+                        {info.title}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.policyDesc,
+                          { color: selected ? palette.onPastelMint : palette.textMuted },
+                        ]}>
+                        {info.description}
+                      </Text>
+                    </View>
+                    {selected ? (
+                      <HugeiconsIcon
+                        icon={CheckmarkCircle02Icon}
+                        size={20}
+                        color={palette.onPastelMint}
+                        strokeWidth={2.3}
+                      />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <AppButton
+              label={`Abrir Diagnóstico da Fila (${unsyncedCount})`}
+              variant="soft"
+              compact
+              onPress={() => setIsQueueOpen(true)}
+            />
+          </Surface>
+
+          {/* Aparência & Acessibilidade */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                size={20}
+                color={palette.primary}
+                strokeWidth={2.1}
+              />
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                Aparência (Botânico Pastel)
+              </Text>
+            </View>
+
+            <View style={styles.chipRow}>
+              {THEME_OPTIONS.map((opt) => (
+                <Chip
+                  key={opt.value}
+                  label={opt.label}
+                  selected={themeMode === opt.value}
+                  onPress={() => void setThemeMode(opt.value)}
+                />
+              ))}
+            </View>
+
+            <View style={[styles.switchRow, { borderTopColor: palette.borderSubtle }]}>
+              <View style={styles.flexOne}>
+                <Text style={[styles.switchTitle, { color: palette.text }]}>
+                  Reduzir Animações
+                </Text>
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                  Desativa springs e transições laterais
                 </Text>
               </View>
-              <Text style={{ color: palette.paragraph }} className="text-xs mt-1">{testResult.message}</Text>
-              <View style={{ borderTopColor: palette.border }} className="flex-row justify-between mt-2 pt-2 border-t">
-                <Text style={{ color: palette.paragraphMuted }} className="text-[11px]">Latência: {testResult.latencyMs} ms</Text>
-                {testResult.status && <Text style={{ color: palette.paragraphMuted }} className="text-[11px]">Status HTTP: {testResult.status}</Text>}
-              </View>
+              <Switch
+                value={reduceMotion}
+                onValueChange={(val) => {
+                  haptic.selection();
+                  setReduceMotion(val);
+                }}
+                trackColor={{ false: palette.border, true: palette.primary }}
+                thumbColor={palette.surface}
+              />
             </View>
-          )}
-        </View>
+          </Surface>
 
-        {/* Seção Sobre */}
-        <View style={{ backgroundColor: `${palette.surface}80`, borderColor: palette.border }} className="rounded-2xl p-4 items-center border">
-          <Text style={{ color: palette.paragraphMuted }} className="text-xs font-medium">posta.ai v1.0.0 (Supabase Serverless)</Text>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
-  </SwipeableTabScreen>
+          {/* Criação de Anúncios & IA (Persistido em useSettingsStore) */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <HugeiconsIcon
+                icon={SparklesIcon}
+                size={20}
+                color={palette.primary}
+                strokeWidth={2.1}
+              />
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                Criação de Anúncios & IA
+              </Text>
+            </View>
+
+            <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+              Tom de voz enviado ao Gemini 3.5 Flash-Lite:
+            </Text>
+
+            <View style={styles.chipRow}>
+              {VOICE_TONES.map((tom) => (
+                <Chip
+                  key={tom}
+                  label={tom}
+                  selected={tomVoz === tom}
+                  onPress={() => setTomVoz(tom)}
+                />
+              ))}
+            </View>
+
+            <View style={[styles.switchRow, { borderTopColor: palette.borderSubtle }]}>
+              <View style={styles.flexOne}>
+                <Text style={[styles.switchTitle, { color: palette.text }]}>
+                  Sugestão de Preço de Mercado
+                </Text>
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                  Exibir régua C2C e depreciação por condição
+                </Text>
+              </View>
+              <Switch
+                value={sugestaoPreco}
+                onValueChange={(val) => {
+                  haptic.selection();
+                  setSugestaoPreco(val);
+                }}
+                trackColor={{ false: palette.border, true: palette.primary }}
+                thumbColor={palette.surface}
+              />
+            </View>
+          </Surface>
+
+          {/* Canais de Venda Integrados */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <HugeiconsIcon
+                icon={ShoppingBag01Icon}
+                size={20}
+                color={palette.primary}
+                strokeWidth={2.1}
+              />
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                Canais de Venda & Sessões
+              </Text>
+            </View>
+
+            <View style={styles.channelList}>
+              {CANAIS_VENDA.map((canal) => (
+                <View
+                  key={canal.nome}
+                  style={[
+                    styles.channelRow,
+                    { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
+                  ]}>
+                  <View style={styles.flexOne}>
+                    <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
+                    <Text style={[styles.cardSub, { color: palette.textMuted }]}>{canal.modo}</Text>
+                  </View>
+                  <Badge label={canal.status} tone="lavender" />
+                </View>
+              ))}
+            </View>
+          </Surface>
+
+          {/* Diagnóstico Supabase Cloud */}
+          <Surface variant="card" style={styles.card}>
+            <View style={styles.sectionHeaderBetween}>
+              <View style={styles.sectionHeader}>
+                <HugeiconsIcon
+                  icon={Database01Icon}
+                  size={20}
+                  color={palette.primary}
+                  strokeWidth={2.1}
+                />
+                <Text style={[styles.cardTitle, { color: palette.text }]}>Supabase Cloud</Text>
+              </View>
+              <Badge
+                label={isSupabaseConfigured ? 'Configurado' : 'Pendente'}
+                tone={isSupabaseConfigured ? 'success' : 'warning'}
+              />
+            </View>
+
+            <View
+              style={[
+                styles.endpointBox,
+                { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
+              ]}>
+              <Text style={[styles.endpointLabel, { color: palette.textMuted }]}>Endpoint Ativo</Text>
+              <Text style={[styles.endpointValue, { color: palette.text }]} selectable>
+                {displayHost}
+              </Text>
+            </View>
+
+            <AppButton
+              label={testing ? 'Testando Conexão…' : 'Testar Conexão Cloud'}
+              variant="primary"
+              compact
+              loading={testing}
+              icon={
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  size={18}
+                  color={palette.onPrimary}
+                  strokeWidth={2.2}
+                />
+              }
+              onPress={handleTest}
+            />
+
+            {testResult ? (
+              <View
+                style={[
+                  styles.probeBox,
+                  {
+                    backgroundColor: testResult.success ? palette.successBg : palette.dangerBg,
+                    borderColor: testResult.success ? palette.successText : palette.dangerText,
+                  },
+                ]}>
+                <View style={styles.probeHeader}>
+                  <HugeiconsIcon
+                    icon={testResult.success ? CheckmarkCircle02Icon : Alert02Icon}
+                    size={16}
+                    color={testResult.success ? palette.successText : palette.dangerText}
+                    strokeWidth={2.2}
+                  />
+                  <Text
+                    style={[
+                      styles.probeTitle,
+                      { color: testResult.success ? palette.successText : palette.dangerText },
+                    ]}>
+                    {testResult.success ? 'Conexão Estabelecida' : 'Falha na Conexão'} (
+                    {testResult.latencyMs} ms)
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.probeMsg,
+                    { color: testResult.success ? palette.successText : palette.dangerText },
+                  ]}>
+                  {testResult.message}
+                </Text>
+              </View>
+            ) : null}
+          </Surface>
+
+          <Text style={[styles.versionFooter, { color: palette.textMuted }]}>
+            posta.ai v2.0 • Expo Limpo + SQLite WAL + Botânico Pastel
+          </Text>
+        </ScrollView>
+
+        <SyncQueueSheet visible={isQueueOpen} onClose={() => setIsQueueOpen(false)} />
+      </KeyboardAvoidingView>
+    </SwipeableTabScreen>
   );
 }
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  scroll: {
+    paddingHorizontal: Spacing.three,
+    maxWidth: MaxContentWidth,
+    width: '100%',
+    alignSelf: 'center',
+    gap: Spacing.three,
+  },
+  card: {
+    gap: 12,
+  },
+  flexOne: {
+    flex: 1,
+    gap: 2,
+  },
+  profileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionHeaderBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    includeFontPadding: false,
+  },
+  cardSub: {
+    fontSize: 12,
+    lineHeight: 17,
+    includeFontPadding: false,
+  },
+  policyList: {
+    gap: 8,
+  },
+  policyOption: {
+    minHeight: MIN_TOUCH_TARGET,
+    borderRadius: Radii.md,
+    borderWidth: 1.25,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  policyTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    includeFontPadding: false,
+  },
+  policyDesc: {
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 12,
+    borderTopWidth: 1,
+    gap: 12,
+  },
+  switchTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  channelList: {
+    gap: 8,
+  },
+  channelRow: {
+    minHeight: MIN_TOUCH_TARGET,
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  channelName: {
+    fontSize: 14,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  endpointBox: {
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    padding: 12,
+    gap: 4,
+  },
+  endpointLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
+  endpointValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  probeBox: {
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    padding: 12,
+    gap: 4,
+  },
+  probeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  probeTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    includeFontPadding: false,
+  },
+  probeMsg: {
+    fontSize: 12,
+    lineHeight: 17,
+    includeFontPadding: false,
+  },
+  versionFooter: {
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '600',
+    marginVertical: 4,
+    includeFontPadding: false,
+  },
+});

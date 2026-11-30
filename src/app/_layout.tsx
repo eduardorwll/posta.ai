@@ -1,17 +1,17 @@
+import { useLinkingURL } from 'expo-linking';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import * as SplashScreen from 'expo-splash-screen';
-import { useLinkingURL } from 'expo-linking';
+import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
-import { GluestackUIProvider } from '@/components/ui/gluestack-ui-provider';
 import { useAppTheme } from '@/constants/theme';
-import { useThemeStore } from '@/store/useThemeStore';
+import { subscribeNetworkSnapshot } from '@/data/networkMonitor';
 import { useAuthStore } from '@/store/useAuthStore';
-import '@/src/global.css';
+import { useProductStore } from '@/store/useProductStore';
+import { useThemeStore } from '@/store/useThemeStore';
 
-// Previne fechamento antecipado da Splash Screen para evitar flicker visual de login
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
@@ -27,32 +27,52 @@ export default function RootLayout() {
   const linkingUrl = useLinkingURL();
 
   useEffect(() => {
-    initTheme();
+    void initTheme();
     const cleanupPromise = initAuth();
     return () => {
-      cleanupPromise.then((cleanup) => cleanup?.());
+      void cleanupPromise.then((cleanup) => cleanup?.());
     };
   }, [initTheme, initAuth]);
 
-  // Trata deep linking recebido (ex: confirmacao de cadastro, recuperacao de senha)
+  // Monitoramento reativo de conectividade (Wi-Fi / 4G / Offline) + foreground resume
+  useEffect(() => {
+    const unsubscribeNet = subscribeNetworkSnapshot((snapshot) => {
+      const productStore = useProductStore.getState();
+      productStore.setNetworkSnapshot(snapshot);
+      if (snapshot.isConnected && snapshot.isInternetReachable && useAuthStore.getState().session) {
+        void productStore.syncNow();
+      }
+    });
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && useAuthStore.getState().session) {
+        void useProductStore.getState().syncNow();
+      }
+    });
+
+    return () => {
+      unsubscribeNet();
+      appStateSub.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (linkingUrl) {
-      handleDeepLink(linkingUrl);
+      void handleDeepLink(linkingUrl);
     }
   }, [linkingUrl, handleDeepLink]);
 
   useEffect(() => {
     if (!isInitialized) return;
 
-    // Desoculta a Splash Screen após resolver a hidratação da sessão
     SplashScreen.hideAsync().catch(() => {});
 
     const inAuthGroup = segments[0] === '(auth)';
 
     if (!session && !inAuthGroup) {
-      router.replace('/(auth)/login' as any);
+      router.replace('/(auth)/login' as never);
     } else if (session && inAuthGroup) {
-      router.replace('/(tabs)/captura' as any);
+      router.replace('/(tabs)/captura' as never);
     }
   }, [isInitialized, session, segments, router]);
 
@@ -64,19 +84,17 @@ export default function RootLayout() {
       background: palette.background,
       card: palette.surface,
       border: palette.border,
-      primary: palette.highlight,
-      text: palette.headline,
+      primary: palette.primary,
+      text: palette.text,
     },
   };
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <GluestackUIProvider mode={isDark ? 'dark' : 'light'}>
-        <ThemeProvider value={navigationTheme}>
-          <StatusBar style={isDark ? 'light' : 'dark'} />
-          <Stack screenOptions={{ headerShown: false }} />
-        </ThemeProvider>
-      </GluestackUIProvider>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: palette.background }}>
+      <ThemeProvider value={navigationTheme}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <Stack screenOptions={{ headerShown: false }} />
+      </ThemeProvider>
     </GestureHandlerRootView>
   );
 }

@@ -2,225 +2,298 @@ import {
   AlarmClockIcon,
   Alert02Icon,
   CheckmarkCircle02Icon,
+  CloudIcon,
   Loading03Icon,
+  SparklesIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { Image } from 'expo-image';
-import { Pressable, Text as RNText, View } from 'react-native';
+import React from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
+import { Badge, type BadgeTone } from '@/components/ui/primitives';
 import { useAppTheme } from '@/constants/theme';
+import { calcularCompetitividadePreco } from '@/domain/pricing';
+import { formatBrl } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
+import { animatePressScale, MotionTokens, useMotionEnabled } from '@/theme/motion';
+import { Radii } from '@/theme/tokens';
 import { CATEGORY_LABELS, CONDITION_LABELS, type Produto } from '@/types/product';
 
-const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+export const formatBRL = formatBrl;
 
-export function formatBRL(value: number) {
-  return currency.format(value);
-}
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-type StatusMetadata = {
+function resolveDomainBadge(status: Produto['status']): {
   label: string;
+  tone: BadgeTone;
   icon: typeof AlarmClockIcon;
-  bgColor: string;
-  textColor: string;
-};
-
-function resolveStatusMetadata(status: string, palette: ReturnType<typeof useAppTheme>['palette']): StatusMetadata {
+} {
   switch (status) {
     case 'pendente':
-      return {
-        label: 'Pendente',
-        icon: AlarmClockIcon,
-        bgColor: palette.warning,
-        textColor: palette.onHighlight,
-      };
+      return { label: 'Pendente', tone: 'warning', icon: AlarmClockIcon };
     case 'processando_ia':
-    case 'em_processamento':
-      return {
-        label: 'Gerando com IA...',
-        icon: Loading03Icon,
-        bgColor: '#0284c7',
-        textColor: '#ffffff',
-      };
+      return { label: 'Gerando IA…', tone: 'lavender', icon: Loading03Icon };
+    case 'aguardando_aprovacao':
+      return { label: 'Revisar IA', tone: 'lavender', icon: SparklesIcon };
     case 'pronto':
-      return {
-        label: 'Anúncio Pronto',
-        icon: CheckmarkCircle02Icon,
-        bgColor: palette.success,
-        textColor: '#ffffff',
-      };
+      return { label: 'Pronto', tone: 'success', icon: CheckmarkCircle02Icon };
+    case 'publicado':
+      return { label: 'Publicado', tone: 'mint', icon: CheckmarkCircle02Icon };
     case 'erro':
-      return {
-        label: 'Erro IA',
-        icon: Alert02Icon,
-        bgColor: palette.tertiary,
-        textColor: '#ffffff',
-      };
     default:
-      return {
-        label: status.replace(/_/g, ' '),
-        icon: Alert02Icon,
-        bgColor: palette.surfaceSubtle,
-        textColor: palette.paragraph,
-      };
+      return { label: 'Erro', tone: 'danger', icon: Alert02Icon };
   }
 }
 
-export function ProductCard({
-  produto,
-  onPress,
-}: {
+function resolveSyncBadge(produto: Produto): { label: string; tone: BadgeTone } | null {
+  if (produto.sync_status === 'sync_error') {
+    return { label: 'Erro sync', tone: 'danger' };
+  }
+  if ((produto.pending_media_count ?? 0) > 0) {
+    return { label: 'Aguard. Wi-Fi', tone: 'peach' };
+  }
+  if (produto.sync_status === 'uploading_media' || produto.sync_status === 'syncing') {
+    return { label: 'Enviando…', tone: 'mint' };
+  }
+  if (produto.sync_status === 'dirty') {
+    return { label: 'Offline', tone: 'warning' };
+  }
+  return null;
+}
+
+interface ProductCardProps {
   produto: Produto;
   onPress?: () => void;
-}) {
-  const { palette } = useAppTheme();
-  const statusMeta = resolveStatusMetadata(produto.status, palette);
-  const nome = produto.nome?.trim() || 'Produto sem título';
+}
 
-  const handlePress = () => {
-    haptic.light();
-    onPress?.();
-  };
+export const ProductCard = React.memo(function ProductCard({ produto, onPress }: ProductCardProps) {
+  const { palette } = useAppTheme();
+  const motionEnabled = useMotionEnabled();
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  const nome = produto.nome?.trim() || 'Produto sem título';
+  const statusMeta = resolveDomainBadge(produto.status);
+  const syncMeta = resolveSyncBadge(produto);
+  const competitiveness = calcularCompetitividadePreco(
+    produto.preco_usuario,
+    produto.preco_sugerido
+  );
+
+  const iconColor =
+    statusMeta.tone === 'success'
+      ? palette.successText
+      : statusMeta.tone === 'warning'
+        ? palette.warningText
+        : statusMeta.tone === 'danger'
+          ? palette.dangerText
+          : statusMeta.tone === 'lavender'
+            ? palette.onPastelLavender
+            : palette.onPastelMint;
 
   return (
-    <Pressable
-      onPress={handlePress}
+    <AnimatedPressable
+      onPress={() => {
+        haptic.light();
+        onPress?.();
+      }}
+      onPressIn={() => {
+        if (onPress) scale.set(animatePressScale(MotionTokens.pressScale, motionEnabled));
+      }}
+      onPressOut={() => {
+        scale.set(animatePressScale(1, motionEnabled));
+      }}
       disabled={!onPress}
       accessibilityRole="button"
-      accessibilityLabel={`Produto: ${nome}, preço ${formatBRL(produto.preco_usuario)}`}
-      style={{
-        backgroundColor: palette.surface,
-        borderColor: palette.border,
-      }}
-      className="rounded-2xl p-3 border active:opacity-80">
-      <View style={{ flexDirection: 'row', gap: 12 }}>
-        {/* Foto de Capa do Produto */}
-        <View
-          style={{
-            width: 88,
-            height: 88,
-            borderRadius: 12,
-            overflow: 'hidden',
-            backgroundColor: palette.surfaceSubtle,
-            flexShrink: 0,
-          }}>
+      accessibilityLabel={`Produto: ${nome}, preço ${formatBrl(produto.preco_usuario)}`}
+      style={[
+        styles.card,
+        {
+          backgroundColor: palette.surface,
+          borderColor: palette.border,
+        },
+        animatedStyle,
+      ]}>
+      <View style={styles.row}>
+        <View style={[styles.thumbWrap, { backgroundColor: palette.surfaceSubtle }]}>
           <Image
             source={{ uri: produto.fotos[0] }}
             contentFit="cover"
-            transition={200}
+            transition={180}
             cachePolicy="memory-disk"
             accessibilityLabel={`Foto de ${nome}`}
-            style={{ width: '100%', height: '100%' }}
+            style={styles.thumb}
           />
         </View>
 
-        {/* Informações Centrais do Produto */}
-        <View style={{ flex: 1, justifyContent: 'space-between', paddingVertical: 1 }}>
-          <View>
-            {/* Linha de Título e Badge de Status */}
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-              <RNText
-                numberOfLines={1}
-                style={{
-                  color: palette.headline,
-                  fontSize: 15,
-                  fontWeight: '700',
-                  lineHeight: 20,
-                  flex: 1,
-                  includeFontPadding: false,
-                }}>
+        <View style={styles.body}>
+          <View style={styles.topSection}>
+            <View style={styles.titleRow}>
+              <Text numberOfLines={1} style={[styles.title, { color: palette.text }]}>
                 {nome}
-              </RNText>
-
-              {/* Badge de Status Semântico Bounded */}
-              <View
-                style={{
-                  backgroundColor: statusMeta.bgColor,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  flexShrink: 0,
-                  alignSelf: 'flex-start',
-                }}>
-                <HugeiconsIcon icon={statusMeta.icon} size={11} color={statusMeta.textColor} strokeWidth={2.4} />
-                <RNText
-                  style={{
-                    color: statusMeta.textColor,
-                    fontSize: 10,
-                    fontWeight: '700',
-                    lineHeight: 13,
-                    includeFontPadding: false,
-                  }}>
-                  {statusMeta.label}
-                </RNText>
-              </View>
+              </Text>
+              <Badge
+                label={statusMeta.label}
+                tone={statusMeta.tone}
+                icon={
+                  <HugeiconsIcon
+                    icon={statusMeta.icon}
+                    size={12}
+                    color={iconColor}
+                    strokeWidth={2.3}
+                  />
+                }
+              />
             </View>
 
-            {/* Subtítulo: Condição e Categoria */}
-            <RNText
-              numberOfLines={1}
-              style={{
-                color: palette.paragraphMuted,
-                fontSize: 12,
-                lineHeight: 16,
-                marginTop: 3,
-                includeFontPadding: false,
-              }}>
+            <Text numberOfLines={1} style={[styles.subtitle, { color: palette.textMuted }]}>
               {[CONDITION_LABELS[produto.condicao], CATEGORY_LABELS[produto.categoria]]
                 .filter(Boolean)
                 .join(' • ')}
-            </RNText>
+            </Text>
 
-            {/* Destaque Comercial gerado pela IA */}
             {produto.descricao_curta ? (
-              <RNText
-                numberOfLines={1}
-                style={{
-                  color: palette.paragraph,
-                  fontSize: 11,
-                  fontStyle: 'italic',
-                  lineHeight: 15,
-                  marginTop: 2,
-                  includeFontPadding: false,
-                }}>
-                ✨ {produto.descricao_curta}
-              </RNText>
+              <View style={styles.aiPreviewRow}>
+                <HugeiconsIcon
+                  icon={SparklesIcon}
+                  size={12}
+                  color={palette.primary}
+                  strokeWidth={2}
+                />
+                <Text numberOfLines={1} style={[styles.aiPreviewText, { color: palette.textMuted }]}>
+                  {produto.descricao_curta}
+                </Text>
+              </View>
             ) : null}
           </View>
 
-          {/* Linha Inferior: Preço e Observações */}
-          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 'auto', paddingTop: 4 }}>
-            <RNText
-              style={{
-                color: palette.highlight,
-                fontSize: 16,
-                fontWeight: '900',
-                lineHeight: 20,
-                letterSpacing: -0.5,
-                includeFontPadding: false,
-              }}>
-              {formatBRL(produto.preco_usuario)}
-            </RNText>
+          <View style={styles.bottomRow}>
+            <Text style={[styles.price, { color: palette.primary }]}>
+              {formatBrl(produto.preco_usuario)}
+            </Text>
 
-            {produto.observacoes_usuario ? (
-              <RNText
-                numberOfLines={1}
-                style={{
-                  color: palette.paragraph,
-                  fontSize: 11,
-                  lineHeight: 15,
-                  maxWidth: 130,
-                  includeFontPadding: false,
-                }}>
-                {produto.observacoes_usuario}
-              </RNText>
-            ) : null}
+            <View style={styles.footerBadges}>
+              {syncMeta ? (
+                <Badge
+                  label={syncMeta.label}
+                  tone={syncMeta.tone}
+                  icon={
+                    <HugeiconsIcon
+                      icon={CloudIcon}
+                      size={11}
+                      color={
+                        syncMeta.tone === 'danger'
+                          ? palette.dangerText
+                          : syncMeta.tone === 'peach'
+                            ? palette.onPastelPeach
+                            : palette.warningText
+                      }
+                      strokeWidth={2.2}
+                    />
+                  }
+                />
+              ) : null}
+
+              {!syncMeta && competitiveness ? (
+                <Badge
+                  label={competitiveness.label}
+                  tone={
+                    competitiveness.zona === 'super_competitivo'
+                      ? 'success'
+                      : competitiveness.zona === 'preco_justo'
+                        ? 'mint'
+                        : 'peach'
+                  }
+                />
+              ) : null}
+            </View>
           </View>
         </View>
       </View>
-    </Pressable>
+    </AnimatedPressable>
   );
-}
+});
+
+const styles = StyleSheet.create({
+  card: {
+    borderRadius: Radii.xl,
+    borderWidth: 1,
+    padding: 12,
+  },
+  row: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  thumbWrap: {
+    width: 90,
+    height: 90,
+    borderRadius: Radii.md,
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  thumb: {
+    width: '100%',
+    height: '100%',
+  },
+  body: {
+    flex: 1,
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  topSection: {
+    gap: 3,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  title: {
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 20,
+    flex: 1,
+    includeFontPadding: false,
+  },
+  subtitle: {
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
+  },
+  aiPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  aiPreviewText: {
+    fontSize: 12,
+    flex: 1,
+    includeFontPadding: false,
+  },
+  bottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 2,
+  },
+  price: {
+    fontSize: 16,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  footerBadges: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+});

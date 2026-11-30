@@ -6,11 +6,11 @@
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "postaaiapp",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "ios": {},
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#004643",
+        "backgroundColor": "#1F6F5B",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
@@ -25,7 +25,11 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#004643",
+          "backgroundColor": "#F6FAF7",
+          "dark": {
+            "backgroundColor": "#111A18",
+            "image": "./assets/images/splash-icon.png"
+          },
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }

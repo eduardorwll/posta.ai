@@ -5,14 +5,16 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
+import { FlashList } from '@shopify/flash-list';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  FlatList,
   Pressable,
   RefreshControl,
-  Text as RNText,
+  StyleSheet,
+  Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,27 +22,41 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/AppHeader';
 import { ProductCard } from '@/components/ProductCard';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
-import { Button, ButtonText } from '@/components/ui/button';
-import { HStack } from '@/components/ui/hstack';
-import { VStack } from '@/components/ui/vstack';
-import { MaxContentWidth, Spacing, useAppTheme } from '@/constants/theme';
+import { SyncQueueSheet } from '@/components/SyncQueueSheet';
+import { SyncStatusBar } from '@/components/SyncStatusBar';
+import { AppButton, Chip, Surface } from '@/components/ui/primitives';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
 import { haptic } from '@/lib/haptics';
 import { useProductStore } from '@/store/useProductStore';
-import { CATEGORY_LABELS, CONDITION_LABELS } from '@/types/product';
+import { Radii } from '@/theme/tokens';
+import { CATEGORY_LABELS, CONDITION_LABELS, type Produto } from '@/types/product';
 
-/**
- * Tela de listagem de produtos com:
- * - Busca instantânea em memória por título, categoria e condição
- * - Skeleton visual durante o carregamento inicial (ui-ux-pro-max)
- * - Empty states com call-to-action acionável
- * - Pull-to-refresh nativo com feedback tátil
- */
+type FilterStatus = 'todos' | 'pendentes_sync' | 'revisar_ia' | 'prontos';
+
+const FILTER_OPTIONS: { key: FilterStatus; label: string }[] = [
+  { key: 'todos', label: 'Todos' },
+  { key: 'pendentes_sync', label: 'Fila Sync' },
+  { key: 'revisar_ia', label: 'Revisar IA' },
+  { key: 'prontos', label: 'Prontos' },
+];
+
 export default function ProdutosScreen() {
   const insets = useSafeAreaInsets();
-  const { produtos, isLoading, error, fetchProdutos } = useProductStore();
+  const { width } = useWindowDimensions();
   const { palette } = useAppTheme();
+
+  const produtos = useProductStore((s) => s.produtos);
+  const isLoading = useProductStore((s) => s.isLoading);
+  const error = useProductStore((s) => s.error);
+  const fetchProdutos = useProductStore((s) => s.fetchProdutos);
+  const syncNow = useProductStore((s) => s.syncNow);
+
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<FilterStatus>('todos');
+  const [isQueueOpen, setIsQueueOpen] = useState(false);
+
+  const numColumns = width >= 1024 ? 3 : width >= 640 ? 2 : 1;
 
   useEffect(() => {
     fetchProdutos().catch(() => {});
@@ -50,287 +66,347 @@ export default function ProdutosScreen() {
     haptic.light();
     setRefreshing(true);
     try {
-      await fetchProdutos();
-    } catch {
-      // erro já tratado e armazenado no store
+      await syncNow({ manualTrigger: true });
     } finally {
       setRefreshing(false);
     }
-  }, [fetchProdutos]);
+  }, [syncNow]);
 
-  // Filtro instantâneo em memória (Clean Code / Local Reasoning)
   const filteredProdutos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return produtos;
 
     return produtos.filter((p) => {
-      const matchName = p.nome?.toLowerCase().includes(query);
-      const matchDesc = p.descricao_curta?.toLowerCase().includes(query);
-      const matchNotes = p.observacoes_usuario?.toLowerCase().includes(query);
-      const matchCategory = CATEGORY_LABELS[p.categoria]?.toLowerCase().includes(query);
-      const matchCondition = CONDITION_LABELS[p.condicao]?.toLowerCase().includes(query);
-      return matchName || matchDesc || matchNotes || matchCategory || matchCondition;
+      if (statusFilter === 'pendentes_sync') {
+        const isPending =
+          p.sync_status !== 'synced' || (p.pending_media_count ?? 0) > 0;
+        if (!isPending) return false;
+      } else if (statusFilter === 'revisar_ia') {
+        if (p.status !== 'aguardando_aprovacao' && p.status !== 'processando_ia') return false;
+      } else if (statusFilter === 'prontos') {
+        if (p.status !== 'pronto' && p.status !== 'publicado') return false;
+      }
+
+      if (!query) return true;
+      return Boolean(
+        p.nome?.toLowerCase().includes(query) ||
+          p.descricao_curta?.toLowerCase().includes(query) ||
+          p.observacoes_usuario?.toLowerCase().includes(query) ||
+          CATEGORY_LABELS[p.categoria]?.toLowerCase().includes(query) ||
+          CONDITION_LABELS[p.condicao]?.toLowerCase().includes(query)
+      );
     });
-  }, [produtos, searchQuery]);
+  }, [produtos, searchQuery, statusFilter]);
 
-  const handleClearSearch = () => {
-    haptic.light();
-    setSearchQuery('');
-  };
+  const handleOpenProduct = useCallback((id: string) => {
+    router.push(`/produto/${id}` as never);
+  }, []);
 
-  const handleGoToCaptura = () => {
-    haptic.medium();
-    router.push('/(tabs)/captura');
-  };
+  const renderItem = useCallback(
+    ({ item }: { item: Produto }) => (
+      <View style={numColumns > 1 ? styles.gridCell : styles.listCell}>
+        <ProductCard produto={item} onPress={() => handleOpenProduct(item.id)} />
+      </View>
+    ),
+    [handleOpenProduct, numColumns]
+  );
 
   return (
     <SwipeableTabScreen
       previousTab="/(tabs)/captura"
       nextTab="/(tabs)/configuracao"
       style={{ backgroundColor: palette.background }}>
-      <FlatList
-        data={filteredProdutos}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <ProductCard
-            produto={item}
-            onPress={() => router.push(`/produto/${item.id}` as any)}
-          />
-        )}
-        ListHeaderComponent={
-          <VStack className="gap-3 mb-3">
-            <AppHeader subtitle="Catálogo de produtos cadastrados para venda" />
+      <View style={[styles.container, { backgroundColor: palette.background }]}>
+        <FlashList
+          key={`cols-${numColumns}`}
+          data={filteredProdutos}
+          numColumns={numColumns}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          ListHeaderComponent={
+            <View style={styles.headerBlock}>
+              <AppHeader subtitle="Catálogo offline-first sincronizado com o Supabase" />
 
-            {/* Barra de Busca em Tempo Real (Apenas se houver itens ou se estiver buscando) */}
-            {(produtos.length > 0 || searchQuery.length > 0) && (
-              <VStack className="gap-1.5">
-                <HStack
-                  style={{
-                    backgroundColor: palette.surface,
-                    borderColor: palette.border,
+              <SyncStatusBar onOpenDiagnostics={() => setIsQueueOpen(true)} />
+
+              {produtos.length > 0 || searchQuery.length > 0 ? (
+                <View style={styles.searchGroup}>
+                  <View
+                    style={[
+                      styles.searchBox,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}>
+                    <HugeiconsIcon
+                      icon={Search01Icon}
+                      size={18}
+                      color={palette.textMuted}
+                      strokeWidth={2}
+                    />
+                    <TextInput
+                      value={searchQuery}
+                      onChangeText={setSearchQuery}
+                      placeholder="Buscar por título, categoria ou detalhe…"
+                      placeholderTextColor={palette.textMuted}
+                      style={[styles.searchInput, { color: palette.text }]}
+                      returnKeyType="search"
+                    />
+                    {searchQuery.length > 0 ? (
+                      <Pressable
+                        onPress={() => {
+                          haptic.light();
+                          setSearchQuery('');
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Limpar busca"
+                        style={styles.clearBtn}>
+                        <HugeiconsIcon
+                          icon={Cancel01Icon}
+                          size={18}
+                          color={palette.text}
+                          strokeWidth={2.2}
+                        />
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.filterRow}>
+                    {FILTER_OPTIONS.map((opt) => (
+                      <Chip
+                        key={opt.key}
+                        label={opt.label}
+                        selected={statusFilter === opt.key}
+                        onPress={() => setStatusFilter(opt.key)}
+                      />
+                    ))}
+                  </View>
+
+                  {searchQuery.length > 0 || statusFilter !== 'todos' ? (
+                    <Text style={[styles.countHint, { color: palette.textMuted }]}>
+                      Exibindo {filteredProdutos.length} de {produtos.length} produto(s)
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          }
+          ListEmptyComponent={
+            isLoading && !refreshing ? (
+              <View style={styles.skeletonList}>
+                <SkeletonCard />
+                <SkeletonCard />
+                <SkeletonCard />
+              </View>
+            ) : error ? (
+              <Surface variant="card" style={styles.emptyCard}>
+                <HugeiconsIcon
+                  icon={PackageIcon}
+                  size={52}
+                  color={palette.dangerText}
+                  strokeWidth={1.6}
+                />
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>
+                  Erro ao carregar catálogo
+                </Text>
+                <Text style={[styles.emptySub, { color: palette.textMuted }]}>{error}</Text>
+                <AppButton
+                  label="Tentar Novamente"
+                  variant="primary"
+                  fullWidth={false}
+                  compact
+                  onPress={onRefresh}
+                />
+              </Surface>
+            ) : searchQuery.length > 0 || statusFilter !== 'todos' ? (
+              <Surface variant="card" style={styles.emptyCard}>
+                <HugeiconsIcon
+                  icon={Search01Icon}
+                  size={46}
+                  color={palette.textMuted}
+                  strokeWidth={1.6}
+                />
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>
+                  Nenhum produto encontrado
+                </Text>
+                <Text style={[styles.emptySub, { color: palette.textMuted }]}>
+                  Ajuste a busca ou o filtro selecionado para ver todos os itens.
+                </Text>
+                <AppButton
+                  label="Limpar filtros"
+                  variant="soft"
+                  fullWidth={false}
+                  compact
+                  onPress={() => {
+                    setSearchQuery('');
+                    setStatusFilter('todos');
                   }}
-                  className="rounded-2xl border px-3 h-12 items-center gap-2">
-                  <HugeiconsIcon icon={Search01Icon} size={18} color={palette.paragraphMuted} strokeWidth={2} />
-                  <TextInput
-                    value={searchQuery}
-                    onChangeText={setSearchQuery}
-                    placeholder="Buscar por nome, categoria ou detalhe..."
-                    placeholderTextColor={palette.paragraphMuted}
-                    style={{
-                      flex: 1,
-                      color: palette.headline,
-                      fontSize: 14,
-                    }}
-                    returnKeyType="search"
-                  />
-                  {searchQuery.length > 0 && (
-                    <Pressable
-                      onPress={handleClearSearch}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Limpar busca">
-                      <HugeiconsIcon icon={Cancel01Icon} size={18} color={palette.paragraph} strokeWidth={2} />
-                    </Pressable>
-                  )}
-                </HStack>
+                />
+              </Surface>
+            ) : (
+              <Surface variant="card" style={styles.emptyCard}>
+                <HugeiconsIcon
+                  icon={PackageIcon}
+                  size={56}
+                  color={palette.primary}
+                  strokeWidth={1.6}
+                />
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>
+                  Nenhum produto cadastrado
+                </Text>
+                <Text style={[styles.emptySub, { color: palette.textMuted }]}>
+                  Fotografe suas peças e gere anúncios com IA e referência de preço de mercado.
+                </Text>
+                <AppButton
+                  label="Cadastrar Primeiro Produto"
+                  variant="primary"
+                  fullWidth={false}
+                  icon={
+                    <HugeiconsIcon
+                      icon={PlusSignIcon}
+                      size={18}
+                      color={palette.onPrimary}
+                      strokeWidth={2.4}
+                    />
+                  }
+                  onPress={() => router.push('/(tabs)/captura' as never)}
+                />
+              </Surface>
+            )
+          }
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              colors={[palette.primary]}
+              tintColor={palette.primary}
+            />
+          }
+          contentContainerStyle={{
+            paddingTop: insets.top + Spacing.three,
+            paddingBottom: insets.bottom + Spacing.five,
+            paddingHorizontal: Spacing.three,
+          }}
+        />
+      </View>
 
-                {searchQuery.length > 0 && (
-                  <RNText
-                    style={{
-                      color: palette.paragraphMuted,
-                      fontSize: 12,
-                      lineHeight: 16,
-                      includeFontPadding: false,
-                      paddingHorizontal: 4,
-                    }}>
-                    Exibindo {filteredProdutos.length} de {produtos.length} produtos
-                  </RNText>
-                )}
-              </VStack>
-            )}
-          </VStack>
-        }
-        ListEmptyComponent={
-          isLoading && !refreshing ? (
-            <VStack className="gap-3 py-2">
-              <SkeletonCard />
-              <SkeletonCard />
-              <SkeletonCard />
-            </VStack>
-          ) : error ? (
-            <VStack
-              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-              className="items-center justify-center gap-3 py-12 px-6 rounded-3xl border my-4">
-              <HugeiconsIcon
-                icon={PackageIcon}
-                size={56}
-                color={palette.danger}
-                strokeWidth={1.5}
-              />
-              <RNText
-                style={{
-                  color: palette.headline,
-                  fontSize: 18,
-                  fontWeight: '700',
-                  lineHeight: 24,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                }}>
-                Erro ao carregar catálogo
-              </RNText>
-              <RNText
-                style={{
-                  color: palette.paragraph,
-                  fontSize: 13,
-                  lineHeight: 18,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                  maxWidth: 280,
-                }}>
-                {error}
-              </RNText>
-              <Button
-                onPress={onRefresh}
-                style={{ backgroundColor: palette.highlight }}
-                className="rounded-xl px-5 h-11 mt-2">
-                <ButtonText style={{ color: palette.onHighlight }} className="text-sm font-bold">
-                  Tentar Novamente
-                </ButtonText>
-              </Button>
-            </VStack>
-          ) : searchQuery.length > 0 ? (
-            <VStack
-              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-              className="items-center justify-center gap-3 py-12 px-6 rounded-3xl border my-4">
-              <HugeiconsIcon
-                icon={Search01Icon}
-                size={48}
-                color={palette.paragraphMuted}
-                strokeWidth={1.5}
-              />
-              <RNText
-                style={{
-                  color: palette.headline,
-                  fontSize: 16,
-                  fontWeight: '600',
-                  lineHeight: 22,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                }}>
-                Nenhum produto encontrado
-              </RNText>
-              <RNText
-                style={{
-                  color: palette.paragraph,
-                  fontSize: 13,
-                  lineHeight: 18,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                  maxWidth: 260,
-                }}>
-                Nenhum item corresponde ao termo &quot;{searchQuery}&quot;.
-              </RNText>
-              <Button
-                onPress={handleClearSearch}
-                style={{ backgroundColor: palette.surfaceSubtle }}
-                className="rounded-xl px-4 h-10 mt-1">
-                <ButtonText style={{ color: palette.headline }} className="text-xs font-semibold">
-                  Limpar filtro de busca
-                </ButtonText>
-              </Button>
-            </VStack>
-          ) : (
-            <VStack
-              style={{ backgroundColor: palette.surface, borderColor: palette.border }}
-              className="items-center justify-center gap-3 py-14 px-6 rounded-3xl border my-4">
-              <HugeiconsIcon
-                icon={PackageIcon}
-                size={64}
-                color={palette.paragraphMuted}
-                strokeWidth={1.5}
-              />
-              <RNText
-                style={{
-                  color: palette.headline,
-                  fontSize: 18,
-                  fontWeight: '700',
-                  lineHeight: 24,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                }}>
-                Nenhum produto cadastrado
-              </RNText>
-              <RNText
-                style={{
-                  color: palette.paragraph,
-                  fontSize: 14,
-                  lineHeight: 20,
-                  textAlign: 'center',
-                  includeFontPadding: false,
-                  maxWidth: 300,
-                }}>
-                Tire fotos e cadastre itens para gerar anúncios com inteligência artificial para seus canais de venda.
-              </RNText>
-              <Button
-                onPress={handleGoToCaptura}
-                style={{ backgroundColor: palette.highlight }}
-                className="rounded-xl px-6 h-12 mt-3 flex-row items-center gap-2">
-                <HugeiconsIcon icon={PlusSignIcon} size={18} color={palette.onHighlight} strokeWidth={2.4} />
-                <ButtonText style={{ color: palette.onHighlight }} className="text-sm font-bold">
-                  Cadastrar Primeiro Produto
-                </ButtonText>
-              </Button>
-            </VStack>
-          )
-        }
-        ItemSeparatorComponent={() => <View style={{ height: Spacing.two }} />}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            colors={[palette.highlight]}
-            tintColor={palette.highlight}
-          />
-        }
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{
-          flexGrow: 1,
-          width: '100%',
-          maxWidth: MaxContentWidth,
-          alignSelf: 'center',
-          paddingTop: insets.top + Spacing.three,
-          paddingBottom: Spacing.five,
-          paddingHorizontal: Spacing.four,
-        }}
-      />
+      <SyncQueueSheet visible={isQueueOpen} onClose={() => setIsQueueOpen(false)} />
     </SwipeableTabScreen>
   );
 }
 
-/** Componente de Skeleton para loading com baixa carga cognitiva (ui-ux-pro-max) */
 function SkeletonCard() {
   const { palette } = useAppTheme();
-
   return (
-    <HStack
-      style={{
-        backgroundColor: palette.surface,
-        borderColor: palette.borderSubtle,
-      }}
-      className="rounded-2xl p-3.5 border gap-3 items-center opacity-70">
-      <View
-        style={{
-          width: 88,
-          height: 88,
-          borderRadius: 12,
-          backgroundColor: palette.surfaceSubtle,
-        }}
-      />
-      <VStack className="flex-1 gap-2.5">
-        <View style={{ height: 16, width: '70%', backgroundColor: palette.surfaceSubtle, borderRadius: 6 }} />
-        <View style={{ height: 12, width: '45%', backgroundColor: palette.surfaceSubtle, borderRadius: 4 }} />
-        <View style={{ height: 18, width: '35%', backgroundColor: palette.surfaceSubtle, borderRadius: 6 }} />
-      </VStack>
-    </HStack>
+    <Surface variant="card" style={styles.skeletonCard} padding={12}>
+      <View style={[styles.skeletonThumb, { backgroundColor: palette.surfaceSubtle }]} />
+      <View style={styles.skeletonLines}>
+        <View style={[styles.skeletonBarLg, { backgroundColor: palette.surfaceSubtle }]} />
+        <View style={[styles.skeletonBarMd, { backgroundColor: palette.surfaceSubtle }]} />
+        <View style={[styles.skeletonBarSm, { backgroundColor: palette.pastelMint }]} />
+      </View>
+    </Surface>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    width: '100%',
+    maxWidth: MaxContentWidth,
+    alignSelf: 'center',
+  },
+  headerBlock: {
+    gap: 12,
+    marginBottom: 14,
+  },
+  searchGroup: {
+    gap: 10,
+  },
+  searchBox: {
+    minHeight: MIN_TOUCH_TARGET,
+    borderRadius: Radii.lg,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    includeFontPadding: false,
+  },
+  clearBtn: {
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
+    marginRight: -10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  countHint: {
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 2,
+    includeFontPadding: false,
+  },
+  listCell: {
+    marginBottom: 10,
+  },
+  gridCell: {
+    flex: 1,
+    padding: 5,
+  },
+  skeletonList: {
+    gap: 10,
+  },
+  skeletonCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  skeletonThumb: {
+    width: 88,
+    height: 88,
+    borderRadius: Radii.md,
+  },
+  skeletonLines: {
+    flex: 1,
+    gap: 10,
+  },
+  skeletonBarLg: {
+    height: 16,
+    width: '72%',
+    borderRadius: 8,
+  },
+  skeletonBarMd: {
+    height: 12,
+    width: '48%',
+    borderRadius: 6,
+  },
+  skeletonBarSm: {
+    height: 18,
+    width: '34%',
+    borderRadius: 8,
+  },
+  emptyCard: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 32,
+  },
+  emptyTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  emptySub: {
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    maxWidth: 300,
+    includeFontPadding: false,
+  },
+});

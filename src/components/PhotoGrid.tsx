@@ -1,13 +1,12 @@
 import { Camera01Icon, Delete02Icon, Image01Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { Image } from 'expo-image';
-import { ActivityIndicator, Pressable, View } from 'react-native';
+import React from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { HStack } from '@/components/ui/hstack';
-import { Text } from '@/components/ui/text';
-import { VStack } from '@/components/ui/vstack';
 import { useAppTheme } from '@/constants/theme';
 import { haptic } from '@/lib/haptics';
+import { MIN_TOUCH_TARGET, Radii } from '@/theme/tokens';
 
 export type GridPhoto = { id: string; uri: string };
 
@@ -20,13 +19,13 @@ type PhotoGridProps = {
   onRemove: (id: string) => void;
 };
 
-const TILE = 100;
+const TILE = 104;
 
 /**
  * Grid de 1 a `maxPhotos` fotos com:
- * - Destaque visual explícito da foto de capa (índice 0)
- * - Microinterações com feedback háptico (expo-haptics)
- * - Exclusão individual com área de toque acessível
+ * - Destaque Botânico Pastel na Foto de Capa (índice 0)
+ * - Botão de exclusão posicionado FORA do container com `overflow: 'hidden'`
+ *   garantindo área de toque >= 48x48dp no Android sem clipping.
  */
 export function PhotoGrid({
   photos,
@@ -39,130 +38,110 @@ export function PhotoGrid({
   const { palette } = useAppTheme();
   const canAdd = photos.length < maxPhotos;
 
-  const handleRemove = (id: string) => {
-    haptic.warning();
-    onRemove(id);
-  };
-
-  const handleCamera = () => {
-    haptic.light();
-    onAddFromCamera();
-  };
-
-  const handleLibrary = () => {
-    haptic.light();
-    onAddFromLibrary();
-  };
-
   return (
-    <VStack className="gap-2">
-      <HStack className="items-center justify-between">
-        <Text style={{ color: palette.headline }} className="text-[15px] font-semibold">
-          Fotos do Produto
-        </Text>
-        <Text
-          style={[{ color: palette.paragraph }, { fontVariant: ['tabular-nums'] }]}
-          className="text-xs font-medium">
+    <View style={styles.root}>
+      <View style={styles.headerRow}>
+        <Text style={[styles.title, { color: palette.text }]}>Fotos do Produto</Text>
+        <Text style={[styles.counter, { color: palette.textMuted }]}>
           {photos.length} de {maxPhotos} adicionadas
         </Text>
-      </HStack>
+      </View>
 
-      <HStack className="flex-wrap gap-2">
+      <View style={styles.grid}>
         {photos.map((photo, index) => {
           const isCover = index === 0;
 
           return (
-            <View
-              key={photo.id}
-              style={{
-                width: TILE,
-                height: TILE,
-                borderRadius: 14,
-                borderWidth: isCover ? 2 : 1,
-                borderColor: isCover ? palette.highlight : palette.border,
-                overflow: 'hidden',
-              }}>
-              <Image
-                source={{ uri: photo.uri }}
-                contentFit="cover"
-                transition={200}
-                cachePolicy="memory-disk"
-                accessibilityLabel={`Foto ${index + 1}`}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  backgroundColor: palette.surface,
-                }}
-              />
+            <View key={photo.id} style={styles.tileWrapper}>
+              <View
+                style={[
+                  styles.imageFrame,
+                  {
+                    borderWidth: isCover ? 2 : 1,
+                    borderColor: isCover ? palette.primary : palette.border,
+                    backgroundColor: palette.surfaceSubtle,
+                  },
+                ]}>
+                <Image
+                  source={{ uri: photo.uri }}
+                  contentFit="cover"
+                  transition={180}
+                  cachePolicy="memory-disk"
+                  accessibilityLabel={`Foto ${index + 1}`}
+                  style={styles.image}
+                />
 
-              {/* Badge indicativo de Foto de Capa */}
-              {isCover && (
-                <View
-                  style={{
-                    position: 'absolute',
-                    bottom: 4,
-                    left: 4,
-                    backgroundColor: palette.badgeCover,
-                    paddingHorizontal: 6,
-                    paddingVertical: 2,
-                    borderRadius: 6,
-                  }}>
-                  <Text
-                    style={{ color: palette.onBadgeCover }}
-                    className="text-[10px] font-black uppercase tracking-wider">
-                    Capa
-                  </Text>
-                </View>
-              )}
+                {isCover ? (
+                  <View style={[styles.coverBadge, { backgroundColor: palette.badgeCover }]}>
+                    <Text style={[styles.coverBadgeText, { color: palette.onBadgeCover }]}>
+                      CAPA
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
 
-              {/* Botão de Exclusão Individual */}
+              {/* Área clicável >= 48x48dp sem recorte de overflow */}
               <Pressable
-                onPress={() => handleRemove(photo.id)}
+                onPress={() => {
+                  haptic.warning();
+                  onRemove(photo.id);
+                }}
                 accessibilityRole="button"
                 accessibilityLabel={`Remover foto ${index + 1}`}
-                hitSlop={10}
-                style={{
-                  position: 'absolute',
-                  top: 4,
-                  right: 4,
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: palette.danger,
-                }}>
-                <HugeiconsIcon icon={Delete02Icon} size={15} color="#ffffff" strokeWidth={2} />
+                style={styles.deleteHitArea}>
+                <View
+                  style={[
+                    styles.deleteVisual,
+                    {
+                      backgroundColor: palette.dangerBg,
+                      borderColor: palette.dangerText,
+                    },
+                  ]}>
+                  <HugeiconsIcon
+                    icon={Delete02Icon}
+                    size={15}
+                    color={palette.dangerText}
+                    strokeWidth={2.2}
+                  />
+                </View>
               </Pressable>
             </View>
           );
         })}
 
-        {canAdd && (
+        {canAdd ? (
           <>
             <AddTile
               label="Câmera"
               icon={Camera01Icon}
-              onPress={handleCamera}
+              onPress={() => {
+                haptic.light();
+                onAddFromCamera();
+              }}
               disabled={isProcessing}
             />
             <AddTile
               label="Galeria"
               icon={Image01Icon}
-              onPress={handleLibrary}
+              onPress={() => {
+                haptic.light();
+                onAddFromLibrary();
+              }}
               disabled={isProcessing}
             />
           </>
-        )}
-      </HStack>
+        ) : null}
+      </View>
 
-      {isProcessing && (
-        <HStack className="items-center gap-2 py-1">
-          <ActivityIndicator color={palette.highlight} size="small" />
-          <Text style={{ color: palette.paragraph }} className="text-xs">Processando foto original…</Text>
-        </HStack>
-      )}
-    </VStack>
+      {isProcessing ? (
+        <View style={styles.processingRow}>
+          <ActivityIndicator color={palette.primary} size="small" />
+          <Text style={[styles.processingText, { color: palette.textMuted }]}>
+            Salvando foto na fila segura…
+          </Text>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -185,15 +164,114 @@ function AddTile({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={`Adicionar foto por ${label}`}
-      style={{
-        width: TILE,
-        height: TILE,
-        backgroundColor: palette.surface,
-        borderColor: palette.border,
-      }}
-      className="rounded-2xl border-2 border-dashed items-center justify-center gap-1 active:opacity-60">
-      <HugeiconsIcon icon={icon} size={22} color={palette.paragraph} strokeWidth={1.8} />
-      <Text style={{ color: palette.paragraph }} className="text-xs font-medium">{label}</Text>
+      style={({ pressed }) => [
+        styles.addTile,
+        {
+          backgroundColor: palette.surface,
+          borderColor: palette.border,
+          opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
+        },
+      ]}>
+      <HugeiconsIcon icon={icon} size={22} color={palette.primary} strokeWidth={1.9} />
+      <Text style={[styles.addTileLabel, { color: palette.text }]}>{label}</Text>
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  root: {
+    gap: 10,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  title: {
+    fontSize: 15,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  counter: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  tileWrapper: {
+    width: TILE,
+    height: TILE,
+    position: 'relative',
+  },
+  imageFrame: {
+    width: TILE,
+    height: TILE,
+    borderRadius: Radii.lg,
+    overflow: 'hidden',
+  },
+  image: {
+    width: '100%',
+    height: '100%',
+  },
+  coverBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  coverBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    includeFontPadding: false,
+  },
+  deleteHitArea: {
+    position: 'absolute',
+    top: -10,
+    right: -10,
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteVisual: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addTile: {
+    width: TILE,
+    height: TILE,
+    borderRadius: Radii.lg,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  addTileLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  processingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  processingText: {
+    fontSize: 12,
+    includeFontPadding: false,
+  },
+});

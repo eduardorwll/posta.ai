@@ -1,30 +1,29 @@
-import React, { useState } from 'react';
 import {
-  View,
-  Text as RNText,
-  TextInput,
-  TouchableOpacity,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  ActivityIndicator,
-} from 'react-native';
-import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { HugeiconsIcon } from '@hugeicons/react-native';
-import {
-  Mail01Icon,
-  LockIcon,
+  Alert02Icon,
+  Login03Icon,
   ViewIcon,
   ViewOffSlashIcon,
-  Login03Icon,
-  Alert02Icon,
 } from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react-native';
+import { useRouter } from 'expo-router';
+import React, { useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useAppTheme, MaxContentWidth, Spacing } from '@/constants/theme';
-import { useAuthStore } from '@/store/useAuthStore';
-import { haptic } from '@/lib/haptics';
 import { AppHeader } from '@/components/AppHeader';
+import { AppButton, AppInput, Surface } from '@/components/ui/primitives';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import { haptic } from '@/lib/haptics';
+import { useAuthStore } from '@/store/useAuthStore';
+import { Radii } from '@/theme/tokens';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -34,6 +33,7 @@ export default function LoginScreen() {
   const signInWithEmail = useAuthStore((state) => state.signInWithEmail);
   const isLoading = useAuthStore((state) => state.isLoading);
   const authError = useAuthStore((state) => state.error);
+  const sessionExpiredLocked = useAuthStore((state) => state.sessionExpiredLocked);
   const clearError = useAuthStore((state) => state.clearError);
 
   const [email, setEmail] = useState('');
@@ -46,14 +46,9 @@ export default function LoginScreen() {
     clearError();
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
+    if (!trimmedEmail || !trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
       haptic.warning();
-      setLocalError('Informe seu e-mail para continuar.');
-      return;
-    }
-    if (!trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
-      haptic.warning();
-      setLocalError('Informe um e-mail válido.');
+      setLocalError('Informe um e-mail válido para continuar.');
       return;
     }
     if (!password) {
@@ -62,12 +57,9 @@ export default function LoginScreen() {
       return;
     }
 
-    haptic.light();
     const result = await signInWithEmail(trimmedEmail, password);
-
     if (result.success) {
       haptic.success();
-      // O listener do useAuthStore no RootLayout redirecionará automaticamente
     } else {
       haptic.error();
       setLocalError(result.error || 'Falha ao autenticar.');
@@ -79,267 +71,213 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={{ flex: 1, backgroundColor: palette.background }}>
+      style={[styles.root, { backgroundColor: palette.background }]}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          flexGrow: 1,
-          justifyContent: 'center',
-          paddingTop: insets.top + Spacing.four,
-          paddingBottom: insets.bottom + Spacing.four,
-          paddingHorizontal: Spacing.four,
-          maxWidth: MaxContentWidth,
-          width: '100%',
-          alignSelf: 'center',
-        }}
+        contentContainerStyle={[
+          styles.scroll,
+          {
+            paddingTop: insets.top + Spacing.four,
+            paddingBottom: insets.bottom + Spacing.four,
+          },
+        ]}
         showsVerticalScrollIndicator={false}>
-        <View style={{ marginBottom: Spacing.five }}>
-          <AppHeader subtitle="Acesse sua conta para anunciar produtos nos marketplaces." />
+        <View style={styles.headerWrap}>
+          <AppHeader subtitle="Acesse sua conta para catalogar, precificar e anunciar seus produtos." />
         </View>
 
-        {/* Card do Formulário de Login */}
-        <View
-          style={{
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            borderWidth: 1,
-            borderRadius: 24,
-            padding: Spacing.four,
-            shadowColor: '#000',
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.05,
-            shadowRadius: 10,
-            elevation: 2,
-          }}>
-          <RNText
-            style={{
-              color: palette.headline,
-              fontSize: 20,
-              fontWeight: '700',
-              lineHeight: 26,
-              marginBottom: Spacing.three,
-              includeFontPadding: false,
-            }}>
-            Entrar como Vendedor
-          </RNText>
+        {sessionExpiredLocked ? (
+          <Surface variant="peach" style={styles.noticeBox} padding={14}>
+            <Text style={[styles.noticeText, { color: palette.onPastelPeach }]}>
+              Sua sessão expirou, mas seus produtos e fotos salvos offline continuam protegidos no aparelho. Entre novamente para retomar a sincronização.
+            </Text>
+          </Surface>
+        ) : null}
 
-          {/* Banner de Erro */}
-          {errorMessage && (
-            <View
-              style={{
-                backgroundColor: `${palette.danger}15`,
-                borderColor: `${palette.danger}40`,
-                borderWidth: 1,
-                borderRadius: 12,
-                padding: Spacing.three,
-                marginBottom: Spacing.three,
-                flexDirection: 'row',
-                alignItems: 'center',
-              }}>
-              <HugeiconsIcon icon={Alert02Icon} size={18} color={palette.danger} strokeWidth={2} />
-              <RNText
-                style={{
-                  color: palette.danger,
-                  fontSize: 13,
-                  fontWeight: '600',
-                  lineHeight: 18,
-                  marginLeft: 8,
-                  flex: 1,
-                  includeFontPadding: false,
-                }}>
-                {errorMessage}
-              </RNText>
-            </View>
-          )}
+        <Surface variant="card" style={styles.card} padding={Spacing.four}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>Entrar como Vendedor</Text>
 
-          {/* Campo E-mail */}
-          <View style={{ marginBottom: Spacing.three }}>
-            <RNText
-              style={{
-                color: palette.headline,
-                fontSize: 14,
-                fontWeight: '600',
-                lineHeight: 20,
-                marginBottom: 6,
-                includeFontPadding: false,
-              }}>
-              E-mail
-            </RNText>
+          {errorMessage ? (
             <View
-              style={{
-                backgroundColor: palette.background,
-                borderColor: palette.border,
-                borderWidth: 1,
-                borderRadius: 12,
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: 12,
-                height: 48,
-              }}>
-              <HugeiconsIcon icon={Mail01Icon} size={20} color={palette.paragraphMuted} strokeWidth={1.8} />
-              <TextInput
-                value={email}
-                onChangeText={(text) => {
-                  setEmail(text);
-                  if (localError || authError) {
-                    setLocalError(null);
-                    clearError();
-                  }
-                }}
-                placeholder="seu.email@exemplo.com"
-                placeholderTextColor={palette.paragraphMuted}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={{
-                  flex: 1,
-                  marginLeft: 10,
-                  color: palette.headline,
-                  fontSize: 15,
-                  includeFontPadding: false,
-                }}
+              style={[
+                styles.errorBox,
+                { backgroundColor: palette.dangerBg, borderColor: palette.dangerText },
+              ]}
+              accessibilityRole="alert">
+              <HugeiconsIcon
+                icon={Alert02Icon}
+                size={18}
+                color={palette.dangerText}
+                strokeWidth={2.2}
               />
+              <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMessage}</Text>
             </View>
-          </View>
+          ) : null}
 
-          {/* Campo Senha */}
-          <View style={{ marginBottom: Spacing.four }}>
-            <RNText
-              style={{
-                color: palette.headline,
-                fontSize: 14,
-                fontWeight: '600',
-                lineHeight: 20,
-                marginBottom: 6,
-                includeFontPadding: false,
-              }}>
-              Senha
-            </RNText>
-            <View
-              style={{
-                backgroundColor: palette.background,
-                borderColor: palette.border,
-                borderWidth: 1,
-                borderRadius: 12,
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: 12,
-                height: 48,
-              }}>
-              <HugeiconsIcon icon={LockIcon} size={20} color={palette.paragraphMuted} strokeWidth={1.8} />
-              <TextInput
-                value={password}
-                onChangeText={(text) => {
-                  setPassword(text);
-                  if (localError || authError) {
-                    setLocalError(null);
-                    clearError();
-                  }
-                }}
-                placeholder="Sua senha secreta"
-                placeholderTextColor={palette.paragraphMuted}
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={{
-                  flex: 1,
-                  marginLeft: 10,
-                  color: palette.headline,
-                  fontSize: 15,
-                  includeFontPadding: false,
-                }}
-              />
-              <TouchableOpacity
+          <AppInput
+            label="E-mail"
+            value={email}
+            onChangeText={(text) => {
+              setEmail(text);
+              if (localError || authError) {
+                setLocalError(null);
+                clearError();
+              }
+            }}
+            placeholder="seu.email@exemplo.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            returnKeyType="next"
+          />
+
+          <AppInput
+            label="Senha"
+            value={password}
+            onChangeText={(text) => {
+              setPassword(text);
+              if (localError || authError) {
+                setLocalError(null);
+                clearError();
+              }
+            }}
+            placeholder="Sua senha"
+            secureTextEntry={!showPassword}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="password"
+            textContentType="password"
+            returnKeyType="done"
+            onSubmitEditing={handleLogin}
+            rightElement={
+              <Pressable
                 onPress={() => {
                   haptic.selection();
-                  setShowPassword(!showPassword);
+                  setShowPassword((prev) => !prev);
                 }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={{ padding: 4 }}>
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                style={styles.eyeButton}>
                 <HugeiconsIcon
                   icon={showPassword ? ViewOffSlashIcon : ViewIcon}
-                  size={18}
-                  color={palette.paragraphMuted}
-                  strokeWidth={1.8}
+                  size={20}
+                  color={palette.textMuted}
+                  strokeWidth={1.9}
                 />
-              </TouchableOpacity>
-            </View>
-          </View>
+              </Pressable>
+            }
+          />
 
-          {/* Botão de Entrar */}
-          <TouchableOpacity
+          <AppButton
+            label="Entrar"
+            variant="primary"
+            loading={isLoading}
+            icon={
+              <HugeiconsIcon
+                icon={Login03Icon}
+                size={20}
+                color={palette.onPrimary}
+                strokeWidth={2.2}
+              />
+            }
             onPress={handleLogin}
-            disabled={isLoading}
-            activeOpacity={0.85}
-            style={{
-              backgroundColor: palette.highlight,
-              borderRadius: 14,
-              height: 50,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-              shadowColor: palette.highlight,
-              shadowOffset: { width: 0, height: 4 },
-              shadowOpacity: 0.25,
-              shadowRadius: 8,
-              elevation: 3,
-            }}>
-            {isLoading ? (
-              <ActivityIndicator size="small" color={palette.onHighlight} />
-            ) : (
-              <>
-                <HugeiconsIcon icon={Login03Icon} size={20} color={palette.onHighlight} strokeWidth={2} />
-                <RNText
-                  style={{
-                    color: palette.onHighlight,
-                    fontSize: 16,
-                    fontWeight: '700',
-                    marginLeft: 8,
-                    includeFontPadding: false,
-                  }}>
-                  Entrar
-                </RNText>
-              </>
-            )}
-          </TouchableOpacity>
-        </View>
+          />
+        </Surface>
 
-        {/* Rodapé: Navegar para Cadastro */}
-        <View
-          style={{
-            marginTop: Spacing.four,
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexDirection: 'row',
-          }}>
-          <RNText
-            style={{
-              color: palette.paragraph,
-              fontSize: 14,
-              includeFontPadding: false,
-            }}>
-            Ainda não tem conta?{' '}
-          </RNText>
-          <TouchableOpacity
+        <View style={styles.footerRow}>
+          <Text style={[styles.footerText, { color: palette.textMuted }]}>Ainda não tem conta?</Text>
+          <Pressable
             onPress={() => {
               haptic.selection();
               clearError();
-              router.push('/(auth)/cadastro' as any);
+              router.push('/(auth)/cadastro' as never);
             }}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <RNText
-              style={{
-                color: palette.highlight,
-                fontSize: 14,
-                fontWeight: '700',
-                textDecorationLine: 'underline',
-                includeFontPadding: false,
-              }}>
-              Criar conta grátis
-            </RNText>
-          </TouchableOpacity>
+            accessibilityRole="button"
+            style={styles.footerLinkBtn}>
+            <Text style={[styles.footerLink, { color: palette.primary }]}>Criar conta grátis</Text>
+          </Pressable>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  scroll: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.four,
+    maxWidth: MaxContentWidth,
+    width: '100%',
+    alignSelf: 'center',
+    gap: Spacing.three,
+  },
+  headerWrap: {
+    marginBottom: Spacing.two,
+  },
+  noticeBox: {
+    borderRadius: Radii.lg,
+  },
+  noticeText: {
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 19,
+    includeFontPadding: false,
+  },
+  card: {
+    gap: Spacing.three,
+  },
+  cardTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    includeFontPadding: false,
+  },
+  errorBox: {
+    borderWidth: 1,
+    borderRadius: Radii.md,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+    includeFontPadding: false,
+  },
+  eyeButton: {
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
+    marginRight: -10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  footerText: {
+    fontSize: 14,
+    includeFontPadding: false,
+  },
+  footerLinkBtn: {
+    minHeight: MIN_TOUCH_TARGET,
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  footerLink: {
+    fontSize: 14,
+    fontWeight: '800',
+    textDecorationLine: 'underline',
+    includeFontPadding: false,
+  },
+});
