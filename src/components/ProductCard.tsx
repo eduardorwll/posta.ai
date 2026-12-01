@@ -10,18 +10,15 @@ import { HugeiconsIcon } from '@hugeicons/react-native';
 import { Image } from 'expo-image';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 
 import { Badge, type BadgeTone } from '@/components/ui/primitives';
-import { useAppTheme } from '@/constants/theme';
-import { calcularCompetitividadePreco } from '@/domain/pricing';
+import { Radii, useAppTheme } from '@/constants/theme';
+import { calcularCompetitividadePreco, getCompetitivenessTone } from '@/domain/pricing';
 import { formatBrl } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
-import { animatePressScale, MotionTokens, useMotionEnabled } from '@/theme/motion';
-import { Radii } from '@/theme/tokens';
+import { usePressScale } from '@/theme/motion';
 import { CATEGORY_LABELS, CONDITION_LABELS, type Produto } from '@/types/product';
-
-export const formatBRL = formatBrl;
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -70,12 +67,7 @@ interface ProductCardProps {
 
 export const ProductCard = React.memo(function ProductCard({ produto, onPress }: ProductCardProps) {
   const { palette } = useAppTheme();
-  const motionEnabled = useMotionEnabled();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const { animatedStyle, onPressIn, onPressOut } = usePressScale(!onPress);
 
   const nome = produto.nome?.trim() || 'Produto sem título';
   const statusMeta = resolveDomainBadge(produto.status);
@@ -85,29 +77,14 @@ export const ProductCard = React.memo(function ProductCard({ produto, onPress }:
     produto.preco_sugerido
   );
 
-  const iconColor =
-    statusMeta.tone === 'success'
-      ? palette.successText
-      : statusMeta.tone === 'warning'
-        ? palette.warningText
-        : statusMeta.tone === 'danger'
-          ? palette.dangerText
-          : statusMeta.tone === 'lavender'
-            ? palette.onPastelLavender
-            : palette.onPastelMint;
-
   return (
     <AnimatedPressable
       onPress={() => {
         haptic.light();
         onPress?.();
       }}
-      onPressIn={() => {
-        if (onPress) scale.set(animatePressScale(MotionTokens.pressScale, motionEnabled));
-      }}
-      onPressOut={() => {
-        scale.set(animatePressScale(1, motionEnabled));
-      }}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       disabled={!onPress}
       accessibilityRole="button"
       accessibilityLabel={`Produto: ${nome}, preço ${formatBrl(produto.preco_usuario)}`}
@@ -140,14 +117,14 @@ export const ProductCard = React.memo(function ProductCard({ produto, onPress }:
               <Badge
                 label={statusMeta.label}
                 tone={statusMeta.tone}
-                icon={
+                renderIcon={(color) => (
                   <HugeiconsIcon
                     icon={statusMeta.icon}
                     size={12}
-                    color={iconColor}
+                    color={color}
                     strokeWidth={2.3}
                   />
-                }
+                )}
               />
             </View>
 
@@ -182,33 +159,21 @@ export const ProductCard = React.memo(function ProductCard({ produto, onPress }:
                 <Badge
                   label={syncMeta.label}
                   tone={syncMeta.tone}
-                  icon={
+                  renderIcon={(color) => (
                     <HugeiconsIcon
                       icon={CloudIcon}
                       size={11}
-                      color={
-                        syncMeta.tone === 'danger'
-                          ? palette.dangerText
-                          : syncMeta.tone === 'peach'
-                            ? palette.onPastelPeach
-                            : palette.warningText
-                      }
+                      color={color}
                       strokeWidth={2.2}
                     />
-                  }
+                  )}
                 />
               ) : null}
 
               {!syncMeta && competitiveness ? (
                 <Badge
                   label={competitiveness.label}
-                  tone={
-                    competitiveness.zona === 'super_competitivo'
-                      ? 'success'
-                      : competitiveness.zona === 'preco_justo'
-                        ? 'mint'
-                        : 'peach'
-                  }
+                  tone={getCompetitivenessTone(competitiveness.zona)}
                 />
               ) : null}
             </View>

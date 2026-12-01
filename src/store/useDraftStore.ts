@@ -1,11 +1,11 @@
-import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { ProductCategory, ProductCondition } from '@/types/product';
-import type { GridPhoto } from '@/components/PhotoGrid';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+
+import { MAX_PRODUCT_PHOTOS } from '@/domain/product';
+import type { DraftPhoto, ProductCategory, ProductCondition } from '@/types/product';
 
 const DRAFT_STORAGE_KEY = 'posta_ai_product_draft';
-const MAX_PHOTOS = 5;
 
 export interface DraftState {
   nome: string;
@@ -13,15 +13,14 @@ export interface DraftState {
   categoria: ProductCategory;
   price: string;
   notes: string;
-  photos: GridPhoto[];
+  photos: DraftPhoto[];
 
   setNome: (nome: string) => void;
   setCondicao: (condicao: ProductCondition) => void;
   setCategoria: (categoria: ProductCategory) => void;
   setPrice: (price: string) => void;
   setNotes: (notes: string) => void;
-  setPhotos: (photos: GridPhoto[]) => void;
-  addPhotos: (newPhotos: GridPhoto[]) => void;
+  addPhotos: (newPhotos: DraftPhoto[]) => void;
   removePhoto: (id: string) => void;
   clearDraft: () => void;
 }
@@ -32,7 +31,7 @@ const initialState = {
   categoria: 'diversos' as ProductCategory,
   price: '',
   notes: '',
-  photos: [] as GridPhoto[],
+  photos: [] as DraftPhoto[],
 };
 
 export const useDraftStore = create<DraftState>()(
@@ -45,13 +44,12 @@ export const useDraftStore = create<DraftState>()(
       setCategoria: (categoria: ProductCategory) => set({ categoria }),
       setPrice: (price: string) => set({ price }),
       setNotes: (notes: string) => set({ notes }),
-      setPhotos: (photos: GridPhoto[]) => set({ photos: photos.slice(0, MAX_PHOTOS) }),
-      addPhotos: (newPhotos: GridPhoto[]) =>
+      addPhotos: (newPhotos: DraftPhoto[]) =>
         set((state) => {
           const existingUris = new Set(state.photos.map((p) => p.uri));
           const uniqueNewPhotos = newPhotos.filter((p) => !existingUris.has(p.uri));
           return {
-            photos: [...state.photos, ...uniqueNewPhotos].slice(0, MAX_PHOTOS),
+            photos: [...state.photos, ...uniqueNewPhotos].slice(0, MAX_PRODUCT_PHOTOS),
           };
         }),
       removePhoto: (id: string) =>

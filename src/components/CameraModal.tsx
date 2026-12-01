@@ -1,12 +1,3 @@
-import { useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  StyleSheet,
-  Text as RNText,
-  View,
-} from 'react-native';
 import {
   CameraRotated01Icon,
   Cancel01Icon,
@@ -15,9 +6,20 @@ import {
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { CameraView, useCameraPermissions, type CameraType, type FlashMode } from 'expo-camera';
+import { useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text as RNText,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useAppTheme } from '@/constants/theme';
+import { AppButton } from '@/components/ui/primitives';
+import { MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
 import { haptic } from '@/lib/haptics';
 
 interface CameraModalProps {
@@ -72,6 +74,8 @@ export function CameraModal({ visible, onClose, onCapture }: CameraModalProps) {
     }
   }
 
+  const canAskAgain = permission?.canAskAgain ?? true;
+
   return (
     <Modal
       visible={visible}
@@ -80,26 +84,41 @@ export function CameraModal({ visible, onClose, onCapture }: CameraModalProps) {
       onRequestClose={onClose}>
       <View style={styles.container}>
         {!permission?.granted ? (
-          <View style={[styles.permissionContainer, { paddingTop: insets.top + 20 }]}>
+          <View
+            style={[
+              styles.permissionContainer,
+              { paddingTop: insets.top + 20, backgroundColor: palette.background },
+            ]}>
             <Pressable
               onPress={onClose}
-              style={[styles.iconButton, { alignSelf: 'flex-start', marginLeft: 20 }]}>
-              <HugeiconsIcon icon={Cancel01Icon} size={24} color="#ffffff" strokeWidth={2} />
+              accessibilityRole="button"
+              accessibilityLabel="Fechar câmera"
+              style={[
+                styles.permissionCloseBtn,
+                { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
+              ]}>
+              <HugeiconsIcon icon={Cancel01Icon} size={22} color={palette.text} strokeWidth={2} />
             </Pressable>
 
             <View style={styles.permissionContent}>
-              <RNText style={styles.permissionTitle}>Permissão de Câmera</RNText>
-              <RNText style={styles.permissionDescription}>
-                O posta.ai precisa de acesso à câmera para você fotografar seus produtos com alta
-                resolução sem sair do app.
+              <RNText style={[styles.permissionTitle, { color: palette.text }]}>
+                Permissão de Câmera
               </RNText>
-              <Pressable
-                onPress={requestPermission}
-                style={[styles.primaryButton, { backgroundColor: palette.highlight }]}>
-                <RNText style={[styles.primaryButtonText, { color: palette.onHighlight }]}>
-                  Permitir Acesso à Câmera
-                </RNText>
-              </Pressable>
+              <RNText style={[styles.permissionDescription, { color: palette.textMuted }]}>
+                O posta.ai precisa de acesso à câmera para fotografar seus produtos com alta
+                qualidade sem sair do app.
+              </RNText>
+              <AppButton
+                label={canAskAgain ? 'Permitir Acesso à Câmera' : 'Abrir Configurações'}
+                variant="primary"
+                onPress={() => {
+                  if (canAskAgain) {
+                    void requestPermission();
+                  } else {
+                    void Linking.openSettings();
+                  }
+                }}
+              />
             </View>
           </View>
         ) : (
@@ -112,7 +131,6 @@ export function CameraModal({ visible, onClose, onCapture }: CameraModalProps) {
               mode="picture"
             />
 
-            {/* Guia Visual de Enquadramento */}
             <View style={styles.viewfinderContainer} pointerEvents="none">
               <View style={styles.viewfinder}>
                 <View style={[styles.corner, styles.cornerTL]} />
@@ -122,26 +140,35 @@ export function CameraModal({ visible, onClose, onCapture }: CameraModalProps) {
               </View>
             </View>
 
-            {/* Barra Superior */}
             <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
-              <Pressable onPress={onClose} style={styles.iconButton}>
+              <Pressable
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Fechar câmera"
+                style={styles.iconButton}>
                 <HugeiconsIcon icon={Cancel01Icon} size={24} color="#ffffff" strokeWidth={2} />
               </Pressable>
 
-              <Pressable onPress={toggleFlash} style={styles.iconButton}>
+              <Pressable
+                onPress={toggleFlash}
+                accessibilityRole="button"
+                accessibilityLabel={flash === 'on' ? 'Desligar flash' : 'Ligar flash'}
+                style={styles.iconButton}>
                 <HugeiconsIcon
                   icon={flash === 'on' ? FlashIcon : FlashOffIcon}
                   size={24}
-                  color={flash === 'on' ? palette.highlight : '#ffffff'}
+                  color={flash === 'on' ? palette.pastelPeach : '#ffffff'}
                   strokeWidth={2}
                 />
               </Pressable>
             </View>
 
-            {/* Barra Inferior com Disparador */}
             <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 20 }]}>
-              {/* Botão de Alternar Câmera */}
-              <Pressable onPress={toggleCameraFacing} style={styles.iconButton}>
+              <Pressable
+                onPress={toggleCameraFacing}
+                accessibilityRole="button"
+                accessibilityLabel="Alternar câmera"
+                style={styles.iconButton}>
                 <HugeiconsIcon
                   icon={CameraRotated01Icon}
                   size={26}
@@ -150,24 +177,24 @@ export function CameraModal({ visible, onClose, onCapture }: CameraModalProps) {
                 />
               </Pressable>
 
-              {/* Botão de Disparo */}
               <Pressable
                 onPress={handleTakePicture}
                 disabled={isCapturing}
+                accessibilityRole="button"
+                accessibilityLabel="Capturar foto"
                 style={[
                   styles.shutterRing,
-                  { borderColor: palette.highlight },
+                  { borderColor: palette.primary },
                   isCapturing && { opacity: 0.6 },
                 ]}>
                 {isCapturing ? (
-                  <ActivityIndicator size="small" color={palette.highlight} />
+                  <ActivityIndicator size="small" color={palette.primary} />
                 ) : (
                   <View style={styles.shutterInner} />
                 )}
               </Pressable>
 
-              {/* Placeholder balanceador para centralizar o botão */}
-              <View style={{ width: 48, height: 48 }} />
+              <View style={styles.balanceSpacer} />
             </View>
           </View>
         )}
@@ -185,37 +212,33 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'space-between',
     paddingBottom: 40,
-    backgroundColor: '#001e1d',
+  },
+  permissionCloseBtn: {
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
+    borderRadius: 24,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+    marginLeft: Spacing.three,
   },
   permissionContent: {
-    paddingHorizontal: 28,
+    paddingHorizontal: Spacing.four,
     alignItems: 'center',
-    gap: 16,
+    gap: Spacing.three,
   },
   permissionTitle: {
     fontSize: 22,
-    fontWeight: '700',
-    color: '#fffffe',
+    fontWeight: '800',
     textAlign: 'center',
+    includeFontPadding: false,
   },
   permissionDescription: {
     fontSize: 15,
     lineHeight: 22,
-    color: '#abd1c6',
     textAlign: 'center',
-  },
-  primaryButton: {
-    marginTop: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 28,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '100%',
-  },
-  primaryButtonText: {
-    fontSize: 16,
-    fontWeight: '700',
+    includeFontPadding: false,
   },
   topBar: {
     position: 'absolute',
@@ -226,7 +249,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingBottom: 16,
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: 'rgba(0,0,0,0.35)',
   },
   bottomBar: {
     position: 'absolute',
@@ -237,15 +260,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-around',
     paddingTop: 20,
-    backgroundColor: 'rgba(0,0,0,0.4)',
+    backgroundColor: 'rgba(0,0,0,0.45)',
   },
   iconButton: {
-    width: 48,
-    height: 48,
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
     borderRadius: 24,
     backgroundColor: 'rgba(0,0,0,0.5)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  balanceSpacer: {
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
   },
   shutterRing: {
     width: 76,
@@ -276,7 +303,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 24,
     height: 24,
-    borderColor: 'rgba(255, 255, 255, 0.7)',
+    borderColor: 'rgba(255, 255, 255, 0.75)',
   },
   cornerTL: {
     top: 0,

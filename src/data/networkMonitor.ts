@@ -12,6 +12,7 @@ let latestSnapshot: NetworkSnapshot = {
 };
 
 const listeners = new Set<(snapshot: NetworkSnapshot) => void>();
+let sharedNativeSub: { remove: () => void } | null = null;
 
 function mapNetworkState(state: Network.NetworkState): NetworkSnapshot {
   let transport: NetworkTransport = 'none';
@@ -92,21 +93,25 @@ export function subscribeNetworkSnapshot(
   listeners.add(listener);
   listener(latestSnapshot);
 
-  let nativeSub: { remove: () => void } | null = null;
-  try {
-    nativeSub = Network.addNetworkStateListener((event) => {
-      // Ao mudar de rede, limpa sinalizador anterior de portal cativo
-      captivePortalFlag = false;
-      notifyAll(mapNetworkState(event));
-    });
-  } catch {
-    // Em ambientes sem suporte a listener nativo, mantém polling sob demanda
+  // Mantém um único listener nativo compartilhado entre todos os assinantes (evita fan-out N×)
+  if (!sharedNativeSub) {
+    try {
+      sharedNativeSub = Network.addNetworkStateListener((event) => {
+        captivePortalFlag = false;
+        notifyAll(mapNetworkState(event));
+      });
+    } catch {
+      sharedNativeSub = null;
+    }
   }
 
   void refreshNetworkSnapshot();
 
   return () => {
     listeners.delete(listener);
-    nativeSub?.remove();
+    if (listeners.size === 0 && sharedNativeSub) {
+      sharedNativeSub.remove();
+      sharedNativeSub = null;
+    }
   };
 }

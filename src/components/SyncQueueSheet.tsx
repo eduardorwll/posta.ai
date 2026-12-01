@@ -1,5 +1,4 @@
 import {
-  Alert02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   CloudIcon,
@@ -10,10 +9,10 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AppButton, Badge, Surface } from '@/components/ui/primitives';
-import { useAppTheme } from '@/constants/theme';
+import { AppButton, Badge, ErrorBanner, Surface } from '@/components/ui/primitives';
+import { MIN_TOUCH_TARGET, Radii, useAppTheme } from '@/constants/theme';
+import { formatNetworkStatus } from '@/domain/syncPolicy';
 import { useProductStore } from '@/store/useProductStore';
-import { MIN_TOUCH_TARGET, Radii } from '@/theme/tokens';
 
 interface SyncQueueSheetProps {
   visible: boolean;
@@ -54,8 +53,7 @@ export function SyncQueueSheet({ visible, onClose }: SyncQueueSheetProps) {
           <View style={styles.headerText}>
             <Text style={[styles.title, { color: palette.text }]}>Fila de Sincronização</Text>
             <Text style={[styles.subtitle, { color: palette.textMuted }]}>
-              Rede atual: {network.isConnected ? network.transport.toUpperCase() : 'OFFLINE'}
-              {network.isMetered ? ' (medida)' : ''}
+              {formatNetworkStatus(network)}
             </Text>
           </View>
 
@@ -98,17 +96,7 @@ export function SyncQueueSheet({ visible, onClose }: SyncQueueSheetProps) {
                 </View>
 
                 {item.last_error ? (
-                  <View style={[styles.errBox, { backgroundColor: palette.dangerBg }]}>
-                    <HugeiconsIcon
-                      icon={Alert02Icon}
-                      size={14}
-                      color={palette.dangerText}
-                      strokeWidth={2.2}
-                    />
-                    <Text style={[styles.errText, { color: palette.dangerText }]}>
-                      {item.last_error}
-                    </Text>
-                  </View>
+                  <ErrorBanner message={item.last_error} />
                 ) : (
                   <Text style={[styles.itemMeta, { color: palette.textMuted }]}>
                     Tentativas: {item.attempts} • Pronto para envio

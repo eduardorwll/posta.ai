@@ -14,10 +14,6 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import type { Produto } from '@/types/product';
 
 export type EnviarProdutoParams = Omit<CreateLocalProductInput, 'requestAi' | 'tomVoz'>;
-export type NovoProduto = Pick<
-  Produto,
-  'nome' | 'condicao' | 'categoria' | 'fotos' | 'observacoes_usuario' | 'preco_usuario'
->;
 
 export type ProductOperationKind = 'fetching' | 'creating' | 'updating' | 'deleting';
 
@@ -49,11 +45,10 @@ interface ProductState {
   setNetworkSnapshot: (snapshot: NetworkSnapshot) => void;
   fetchProdutos: () => Promise<void>;
   syncNow: (options?: SyncTriggerOptions) => Promise<SyncRunSummary | null>;
-  refreshDiagnostics: () => Promise<void>;
   cadastrarProduto: (produto: EnviarProdutoParams, requestAi?: boolean) => Promise<Produto>;
   atualizarProduto: (id: string, dados: Partial<Produto>) => Promise<Produto>;
   aprovarProduto: (id: string) => Promise<Produto>;
-  removerProduto: (id: string, fotos?: string[]) => Promise<void>;
+  removerProduto: (id: string) => Promise<void>;
   enriquecerProduto: (produtoId: string) => Promise<EnrichProductOutcome>;
   clearError: () => void;
   resetProdutos: () => void;
@@ -232,19 +227,6 @@ export const useProductStore = create<ProductState>((set, get) => {
         }
         return null;
       }
-    },
-
-    refreshDiagnostics: async () => {
-      const gen = storeGeneration;
-      const userId = await resolveActiveUserId();
-      if (!userId || gen !== storeGeneration) return;
-      const service = await getCatalogSyncService();
-      const [unsyncedCount, queueDiagnostics] = await Promise.all([
-        service.getUnsyncedCount(userId),
-        service.getQueueDiagnostics(userId),
-      ]);
-      if (gen !== storeGeneration) return;
-      set({ unsyncedCount, queueDiagnostics });
     },
 
     cadastrarProduto: async (produto, requestAi = true) => {

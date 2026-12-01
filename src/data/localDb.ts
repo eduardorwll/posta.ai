@@ -10,7 +10,7 @@ export interface SqlDriver {
   getAll<T>(sql: string, params?: SqlParam[]): Promise<T[]>;
 }
 
-export type LocalPhotoStatus = 'pending' | 'uploading' | 'uploaded' | 'delete_pending' | 'error';
+export type LocalPhotoStatus = 'pending' | 'uploading' | 'uploaded' | 'error';
 
 export interface LocalPhotoRecord {
   id: string;
@@ -312,12 +312,40 @@ export class LocalDatabase {
 
   async enqueueOutbox(item: OutboxRecord): Promise<void> {
     await this.init();
-    // Deduplica atualizações e pedidos de IA consecutivos no mesmo produto antes de sincronizar
+    let payloadJson = item.payload_json;
+
+    // Faz merge de patches parciais consecutivos para nunca perder alterações offline anteriores
     if (item.operation === 'update') {
-      await this.driver.run(
-        `DELETE FROM sync_outbox WHERE user_id = ? AND produto_id = ? AND operation = 'update'`,
+      const existingUpdates = await this.driver.getAll<{ id: string; payload_json: string }>(
+        `SELECT id, payload_json FROM sync_outbox
+         WHERE user_id = ? AND produto_id = ? AND operation = 'update'
+         ORDER BY created_at ASC`,
         [item.user_id, item.produto_id]
       );
+
+      if (existingUpdates.length > 0) {
+        const merged: Record<string, unknown> = {};
+        for (const prev of existingUpdates) {
+          try {
+            const parsed = JSON.parse(prev.payload_json) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object') Object.assign(merged, parsed);
+          } catch {
+            // Ignora payload corrompido anterior
+          }
+        }
+        try {
+          const nextParsed = JSON.parse(item.payload_json) as Record<string, unknown>;
+          if (nextParsed && typeof nextParsed === 'object') Object.assign(merged, nextParsed);
+          payloadJson = JSON.stringify(merged);
+        } catch {
+          payloadJson = item.payload_json;
+        }
+
+        await this.driver.run(
+          `DELETE FROM sync_outbox WHERE user_id = ? AND produto_id = ? AND operation = 'update'`,
+          [item.user_id, item.produto_id]
+        );
+      }
     }
     if (item.operation === 'enrich_ai') {
       await this.driver.run(
@@ -341,7 +369,7 @@ export class LocalDatabase {
         item.user_id,
         item.produto_id,
         item.operation,
-        item.payload_json,
+        payloadJson,
         item.attempts,
         item.next_retry_at,
         item.last_error,
@@ -539,7 +567,10 @@ export async function getExpoLocalDatabase(): Promise<LocalDatabase> {
       const db = new LocalDatabase(driver);
       await db.init();
       return db;
-    })();
+    })().catch((err) => {
+      singletonDbPromise = null;
+      throw err;
+    });
   }
   return singletonDbPromise;
 }

@@ -72,8 +72,8 @@ export function PhotoGrid({
                 />
 
                 {isCover ? (
-                  <View style={[styles.coverBadge, { backgroundColor: palette.badgeCover }]}>
-                    <Text style={[styles.coverBadgeText, { color: palette.onBadgeCover }]}>
+                  <View style={[styles.coverBadge, { backgroundColor: palette.pastelPeach }]}>
+                    <Text style={[styles.coverBadgeText, { color: palette.onPastelPeach }]}>
                       CAPA
                     </Text>
                   </View>

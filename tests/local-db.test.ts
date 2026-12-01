@@ -98,7 +98,7 @@ describe('LocalDatabase (SQLite WAL real via bun:sqlite)', () => {
       user_id: 'u1',
       produto_id: 'p-1',
       operation: 'update',
-      payload_json: JSON.stringify({ preco_usuario: 35 }),
+      payload_json: JSON.stringify({ preco_usuario: 35, nome: 'Editado Offline' }),
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
@@ -110,7 +110,7 @@ describe('LocalDatabase (SQLite WAL real via bun:sqlite)', () => {
       user_id: 'u1',
       produto_id: 'p-1',
       operation: 'update',
-      payload_json: JSON.stringify({ preco_usuario: 40 }),
+      payload_json: JSON.stringify({ preco_usuario: 40, fotos: ['https://cdn/m1.jpg'] }),
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
@@ -120,6 +120,12 @@ describe('LocalDatabase (SQLite WAL real via bun:sqlite)', () => {
     const due = await db.listDueOutbox('u1', 5000);
     expect(due).toHaveLength(1);
     expect(due[0].id).toBe('o-2');
+    // Verifica merge preservando `nome` do primeiro patch enquanto atualiza `preco_usuario` e `fotos`
+    expect(JSON.parse(due[0].payload_json)).toEqual({
+      nome: 'Editado Offline',
+      preco_usuario: 40,
+      fotos: ['https://cdn/m1.jpg'],
+    });
     expect(await db.getUnsyncedCount('u1')).toBe(2); // 1 foto + 1 outbox
 
     const diag = await db.getQueueDiagnostics('u1');

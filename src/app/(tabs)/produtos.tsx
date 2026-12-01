@@ -25,15 +25,13 @@ import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
 import { SyncStatusBar } from '@/components/SyncStatusBar';
 import { AppButton, Chip, Surface } from '@/components/ui/primitives';
-import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
+import { filterProducts, type ProductFilterStatus } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
 import { useProductStore } from '@/store/useProductStore';
-import { Radii } from '@/theme/tokens';
-import { CATEGORY_LABELS, CONDITION_LABELS, type Produto } from '@/types/product';
+import type { Produto } from '@/types/product';
 
-type FilterStatus = 'todos' | 'pendentes_sync' | 'revisar_ia' | 'prontos';
-
-const FILTER_OPTIONS: { key: FilterStatus; label: string }[] = [
+const FILTER_OPTIONS: { key: ProductFilterStatus; label: string }[] = [
   { key: 'todos', label: 'Todos' },
   { key: 'pendentes_sync', label: 'Fila Sync' },
   { key: 'revisar_ia', label: 'Revisar IA' },
@@ -53,7 +51,7 @@ export default function ProdutosScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<FilterStatus>('todos');
+  const [statusFilter, setStatusFilter] = useState<ProductFilterStatus>('todos');
   const [isQueueOpen, setIsQueueOpen] = useState(false);
 
   const numColumns = width >= 1024 ? 3 : width >= 640 ? 2 : 1;
@@ -72,30 +70,10 @@ export default function ProdutosScreen() {
     }
   }, [syncNow]);
 
-  const filteredProdutos = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-
-    return produtos.filter((p) => {
-      if (statusFilter === 'pendentes_sync') {
-        const isPending =
-          p.sync_status !== 'synced' || (p.pending_media_count ?? 0) > 0;
-        if (!isPending) return false;
-      } else if (statusFilter === 'revisar_ia') {
-        if (p.status !== 'aguardando_aprovacao' && p.status !== 'processando_ia') return false;
-      } else if (statusFilter === 'prontos') {
-        if (p.status !== 'pronto' && p.status !== 'publicado') return false;
-      }
-
-      if (!query) return true;
-      return Boolean(
-        p.nome?.toLowerCase().includes(query) ||
-          p.descricao_curta?.toLowerCase().includes(query) ||
-          p.observacoes_usuario?.toLowerCase().includes(query) ||
-          CATEGORY_LABELS[p.categoria]?.toLowerCase().includes(query) ||
-          CONDITION_LABELS[p.condicao]?.toLowerCase().includes(query)
-      );
-    });
-  }, [produtos, searchQuery, statusFilter]);
+  const filteredProdutos = useMemo(
+    () => filterProducts(produtos, statusFilter, searchQuery),
+    [produtos, searchQuery, statusFilter]
+  );
 
   const handleOpenProduct = useCallback((id: string) => {
     router.push(`/produto/${id}` as never);
@@ -111,10 +89,7 @@ export default function ProdutosScreen() {
   );
 
   return (
-    <SwipeableTabScreen
-      previousTab="/(tabs)/captura"
-      nextTab="/(tabs)/configuracao"
-      style={{ backgroundColor: palette.background }}>
+    <SwipeableTabScreen currentTab="produtos" style={{ backgroundColor: palette.background }}>
       <View style={[styles.container, { backgroundColor: palette.background }]}>
         <FlashList
           key={`cols-${numColumns}`}

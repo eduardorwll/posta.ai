@@ -10,6 +10,45 @@ import {
 
 export const MAX_PRODUCT_PHOTOS = 5;
 export const MIN_PRODUCT_NAME_LENGTH = 3;
+export const MIN_PASSWORD_LENGTH = 6;
+
+export type ProductFilterStatus = 'todos' | 'pendentes_sync' | 'revisar_ia' | 'prontos';
+
+export function isValidAuthEmail(rawEmail: string): boolean {
+  const trimmed = rawEmail.trim();
+  return Boolean(trimmed && trimmed.includes('@') && trimmed.includes('.'));
+}
+
+/**
+ * Filtro puro de catálogo por status/sync e busca textual (testável fora da UI).
+ */
+export function filterProducts(
+  produtos: readonly Produto[],
+  statusFilter: ProductFilterStatus,
+  searchQuery: string
+): Produto[] {
+  const query = searchQuery.trim().toLowerCase();
+
+  return produtos.filter((p) => {
+    if (statusFilter === 'pendentes_sync') {
+      const isPending = p.sync_status !== 'synced' || (p.pending_media_count ?? 0) > 0;
+      if (!isPending) return false;
+    } else if (statusFilter === 'revisar_ia') {
+      if (p.status !== 'aguardando_aprovacao' && p.status !== 'processando_ia') return false;
+    } else if (statusFilter === 'prontos') {
+      if (p.status !== 'pronto' && p.status !== 'publicado') return false;
+    }
+
+    if (!query) return true;
+    return Boolean(
+      p.nome?.toLowerCase().includes(query) ||
+        p.descricao_curta?.toLowerCase().includes(query) ||
+        p.observacoes_usuario?.toLowerCase().includes(query) ||
+        CATEGORY_LABELS[p.categoria]?.toLowerCase().includes(query) ||
+        CONDITION_LABELS[p.condicao]?.toLowerCase().includes(query)
+    );
+  });
+}
 
 /**
  * Tabela explícita de transições locais permitidas para o ciclo comercial (`ProductStatus`).
@@ -109,6 +148,8 @@ export interface ProductInputToValidate {
   condicao: string;
   categoria: string;
   fotosCount: number;
+  /** Quando `false` (edição de metadados), omite a obrigatoriedade de contagem de fotos. */
+  requirePhotos?: boolean;
 }
 
 export interface ProductValidationResult {
@@ -141,10 +182,12 @@ export function validateProductInput(input: ProductInputToValidate): ProductVali
     errors.categoria = 'Selecione uma categoria válida para o item.';
   }
 
-  if (input.fotosCount < 1) {
-    errors.fotos = 'É obrigatório adicionar pelo menos 1 foto do produto.';
-  } else if (input.fotosCount > MAX_PRODUCT_PHOTOS) {
-    errors.fotos = `Máximo de ${MAX_PRODUCT_PHOTOS} fotos por produto.`;
+  if (input.requirePhotos !== false) {
+    if (input.fotosCount < 1) {
+      errors.fotos = 'É obrigatório adicionar pelo menos 1 foto do produto.';
+    } else if (input.fotosCount > MAX_PRODUCT_PHOTOS) {
+      errors.fotos = `Máximo de ${MAX_PRODUCT_PHOTOS} fotos por produto.`;
+    }
   }
 
   return {

@@ -1,3 +1,5 @@
+import { Alert02Icon } from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react-native';
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
@@ -11,12 +13,11 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
-import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 
-import { useAppTheme } from '@/constants/theme';
+import { MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
 import { haptic } from '@/lib/haptics';
-import { animatePressScale, MotionTokens, useMotionEnabled } from '@/theme/motion';
-import { MIN_TOUCH_TARGET, Radii, Spacing } from '@/theme/tokens';
+import { usePressScale } from '@/theme/motion';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -38,24 +39,24 @@ export function Surface({
 }: SurfaceProps) {
   const { palette } = useAppTheme();
 
-  const bgMap: Record<NonNullable<SurfaceProps['variant']>, string> = {
-    card: palette.surface,
-    subtle: palette.surfaceSubtle,
-    mint: palette.pastelMint,
-    peach: palette.pastelPeach,
-    lavender: palette.pastelLavender,
-    danger: palette.dangerBg,
+  const surfaceMap: Record<NonNullable<SurfaceProps['variant']>, { bg: string; border: string }> = {
+    card: { bg: palette.surface, border: palette.border },
+    subtle: { bg: palette.surfaceSubtle, border: palette.border },
+    mint: { bg: palette.pastelMint, border: palette.border },
+    peach: { bg: palette.pastelPeach, border: palette.border },
+    lavender: { bg: palette.pastelLavender, border: palette.border },
+    danger: { bg: palette.dangerBg, border: palette.dangerText },
   };
 
-  const borderColor = variant === 'danger' ? palette.dangerText : palette.border;
+  const colors = surfaceMap[variant];
 
   return (
     <View
       style={[
         styles.surface,
         {
-          backgroundColor: bgMap[variant],
-          borderColor,
+          backgroundColor: colors.bg,
+          borderColor: colors.border,
           padding,
         },
         style,
@@ -68,7 +69,7 @@ export function Surface({
 /* -------------------------------------------------------------------------- */
 /* 2. AppButton (Alvo >= 48dp + Press Spring sem Layout Shift)                */
 /* -------------------------------------------------------------------------- */
-export type ButtonVariant = 'primary' | 'soft' | 'lavender' | 'peach' | 'danger' | 'ghost';
+export type ButtonVariant = 'primary' | 'soft' | 'lavender' | 'peach' | 'danger';
 
 interface AppButtonProps extends Omit<PressableProps, 'style' | 'children'> {
   label: string;
@@ -93,12 +94,8 @@ export function AppButton({
   ...rest
 }: AppButtonProps) {
   const { palette } = useAppTheme();
-  const motionEnabled = useMotionEnabled();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const isDisabled = Boolean(disabled || loading);
+  const { animatedStyle, onPressIn, onPressOut } = usePressScale(isDisabled);
 
   const paletteMap: Record<ButtonVariant, { bg: string; fg: string; border?: string }> = {
     primary: { bg: palette.primary, fg: palette.onPrimary },
@@ -106,11 +103,9 @@ export function AppButton({
     lavender: { bg: palette.pastelLavender, fg: palette.onPastelLavender },
     peach: { bg: palette.pastelPeach, fg: palette.onPastelPeach },
     danger: { bg: palette.dangerBg, fg: palette.dangerText, border: palette.dangerText },
-    ghost: { bg: 'transparent', fg: palette.text, border: palette.border },
   };
 
   const colors = paletteMap[variant];
-  const isDisabled = Boolean(disabled || loading);
 
   return (
     <AnimatedPressable
@@ -118,14 +113,8 @@ export function AppButton({
       disabled={isDisabled}
       accessibilityRole="button"
       accessibilityState={{ disabled: isDisabled, busy: loading }}
-      onPressIn={() => {
-        if (!isDisabled) {
-          scale.set(animatePressScale(MotionTokens.pressScale, motionEnabled));
-        }
-      }}
-      onPressOut={() => {
-        scale.set(animatePressScale(1, motionEnabled));
-      }}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onPress={(e) => {
         if (!isDisabled) {
           haptic.light();
@@ -148,40 +137,35 @@ export function AppButton({
       {loading ? (
         <ActivityIndicator size="small" color={colors.fg} />
       ) : (
-        icon
+        <>
+          {icon}
+          <Text style={[styles.buttonLabel, { color: colors.fg }]} numberOfLines={1}>
+            {label}
+          </Text>
+        </>
       )}
-      <Text
-        style={[
-          styles.buttonLabel,
-          { color: colors.fg },
-        ]}
-        numberOfLines={1}>
-        {label}
-      </Text>
     </AnimatedPressable>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* 3. AppInput (Campo acessível >= 48dp com foco semântico e erro inline)     */
+/* 3. AppInput (Campo Tipográfico Limpo sem Truncamento + Foco Semântico)     */
 /* -------------------------------------------------------------------------- */
 interface AppInputProps extends TextInputProps {
-  label: string;
+  label?: string;
   required?: boolean;
   error?: string | null;
-  helperText?: string;
   rightElement?: React.ReactNode;
   containerStyle?: StyleProp<ViewStyle>;
 }
 
 export function AppInput({
   label,
-  required = false,
+  required,
   error,
-  helperText,
   rightElement,
-  multiline = false,
   containerStyle,
+  multiline,
   style,
   onFocus,
   onBlur,
@@ -198,19 +182,20 @@ export function AppInput({
 
   return (
     <View style={[styles.inputGroup, containerStyle]}>
-      <Text style={[styles.inputLabel, { color: palette.text }]}>
-        {label}
-        {required ? <Text style={{ color: palette.primary }}> *</Text> : null}
-      </Text>
+      {label ? (
+        <Text style={[styles.inputLabel, { color: palette.text }]}>
+          {label}
+          {required ? <Text style={{ color: palette.primary }}> *</Text> : null}
+        </Text>
+      ) : null}
 
       <View
         style={[
           styles.inputBox,
           {
-            backgroundColor: palette.surface,
+            backgroundColor: palette.surfaceSubtle,
             borderColor,
-            borderWidth: focused || error ? 1.5 : 1,
-            minHeight: multiline ? 112 : MIN_TOUCH_TARGET,
+            minHeight: multiline ? 104 : MIN_TOUCH_TARGET,
             alignItems: multiline ? 'flex-start' : 'center',
           },
         ]}>
@@ -228,24 +213,18 @@ export function AppInput({
           }}
           style={[
             styles.inputField,
-            {
-              color: palette.text,
-              textAlignVertical: multiline ? 'top' : 'center',
-              minHeight: multiline ? 90 : undefined,
-              paddingTop: multiline ? 6 : 0,
-            },
+            multiline && styles.inputMultiline,
+            { color: palette.text },
             style,
           ]}
         />
-        {rightElement}
+        {rightElement ? <View style={styles.inputRight}>{rightElement}</View> : null}
       </View>
 
       {error ? (
-        <Text style={[styles.inputError, { color: palette.dangerText }]} accessibilityRole="alert">
+        <Text style={[styles.errorText, { color: palette.dangerText }]} accessibilityRole="alert">
           {error}
         </Text>
-      ) : helperText ? (
-        <Text style={[styles.inputHelper, { color: palette.textMuted }]}>{helperText}</Text>
       ) : null}
     </View>
   );
@@ -267,10 +246,11 @@ interface BadgeProps {
   label: string;
   tone?: BadgeTone;
   icon?: React.ReactNode;
+  renderIcon?: (color: string) => React.ReactNode;
   style?: StyleProp<ViewStyle>;
 }
 
-export function Badge({ label, tone = 'neutral', icon, style }: BadgeProps) {
+export function Badge({ label, tone = 'neutral', icon, renderIcon, style }: BadgeProps) {
   const { palette } = useAppTheme();
 
   const toneMap: Record<BadgeTone, { bg: string; fg: string }> = {
@@ -287,7 +267,7 @@ export function Badge({ label, tone = 'neutral', icon, style }: BadgeProps) {
 
   return (
     <View style={[styles.badge, { backgroundColor: colors.bg }, style]}>
-      {icon}
+      {renderIcon ? renderIcon(colors.fg) : icon}
       <Text style={[styles.badgeText, { color: colors.fg }]} numberOfLines={1}>
         {label}
       </Text>
@@ -307,12 +287,7 @@ interface ChipProps {
 
 export function Chip({ label, selected, onPress, style }: ChipProps) {
   const { palette } = useAppTheme();
-  const motionEnabled = useMotionEnabled();
-  const scale = useSharedValue(1);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
+  const { animatedStyle, onPressIn, onPressOut } = usePressScale();
 
   return (
     <AnimatedPressable
@@ -320,12 +295,8 @@ export function Chip({ label, selected, onPress, style }: ChipProps) {
         haptic.selection();
         onPress();
       }}
-      onPressIn={() => {
-        scale.set(animatePressScale(0.96, motionEnabled));
-      }}
-      onPressOut={() => {
-        scale.set(animatePressScale(1, motionEnabled));
-      }}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       accessibilityRole="radio"
       accessibilityState={{ selected }}
       style={[
@@ -349,6 +320,32 @@ export function Chip({ label, selected, onPress, style }: ChipProps) {
   );
 }
 
+/* -------------------------------------------------------------------------- */
+/* 6. ErrorBanner (Caixa de Erro Padronizada — Substitui 5 Cópias)            */
+/* -------------------------------------------------------------------------- */
+interface ErrorBannerProps {
+  message: string;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function ErrorBanner({ message, style }: ErrorBannerProps) {
+  const { palette } = useAppTheme();
+
+  return (
+    <Surface variant="danger" padding={12} style={[styles.errorBanner, style]}>
+      <HugeiconsIcon
+        icon={Alert02Icon}
+        size={18}
+        color={palette.dangerText}
+        strokeWidth={2.2}
+      />
+      <Text style={[styles.errorBannerText, { color: palette.dangerText }]} accessibilityRole="alert">
+        {message}
+      </Text>
+    </Surface>
+  );
+}
+
 const styles = StyleSheet.create({
   surface: {
     borderRadius: Radii.xl,
@@ -360,7 +357,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: Spacing.two,
+    gap: 8,
   },
   buttonLabel: {
     fontSize: 15,
@@ -371,29 +368,35 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   inputLabel: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     includeFontPadding: false,
   },
   inputBox: {
-    borderRadius: Radii.lg,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    borderRadius: Radii.md,
+    borderWidth: 1.25,
     flexDirection: 'row',
-    gap: Spacing.two,
+    paddingHorizontal: 14,
   },
   inputField: {
     flex: 1,
     fontSize: 15,
+    paddingVertical: 12,
     includeFontPadding: false,
   },
-  inputError: {
+  inputMultiline: {
+    minHeight: 88,
+    textAlignVertical: 'top',
+  },
+  inputRight: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 6,
+  },
+  errorText: {
     fontSize: 12,
     fontWeight: '600',
-    includeFontPadding: false,
-  },
-  inputHelper: {
-    fontSize: 12,
+    lineHeight: 16,
     includeFontPadding: false,
   },
   badge: {
@@ -412,8 +415,7 @@ const styles = StyleSheet.create({
   },
   chip: {
     minHeight: MIN_TOUCH_TARGET,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
     borderRadius: Radii.pill,
     borderWidth: 1.25,
     alignItems: 'center',
@@ -422,6 +424,19 @@ const styles = StyleSheet.create({
   chipText: {
     fontSize: 13,
     fontWeight: '700',
+    includeFontPadding: false,
+  },
+  errorBanner: {
+    borderRadius: Radii.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
     includeFontPadding: false,
   },
 });

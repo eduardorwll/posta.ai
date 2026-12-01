@@ -13,8 +13,6 @@ import { HugeiconsIcon } from '@hugeicons/react-native';
 import React, { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,15 +27,19 @@ import { RpaChannelsCard } from '@/components/RpaChannelsCard';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
 import { AppButton, Badge, Chip, Surface } from '@/components/ui/primitives';
-import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
-import { testarConexaoApi, type TesteConexaoResult } from '@/lib/api';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
+import { formatNetworkStatus } from '@/domain/syncPolicy';
 import { haptic } from '@/lib/haptics';
-import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
+import {
+  isSupabaseConfigured,
+  supabaseUrl,
+  testarConexaoApi,
+  type TesteConexaoResult,
+} from '@/lib/supabase';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useProductStore } from '@/store/useProductStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useThemeStore, type ThemeMode } from '@/store/useThemeStore';
-import { Radii } from '@/theme/tokens';
 import {
   NETWORK_POLICY_LABELS,
   type AiVoiceTone,
@@ -127,12 +129,8 @@ export default function ConfiguracaoScreen() {
     : 'Não configurado (.env)';
 
   return (
-    <SwipeableTabScreen
-      previousTab="/(tabs)/produtos"
-      style={{ backgroundColor: palette.background }}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[styles.root, { backgroundColor: palette.background }]}>
+    <SwipeableTabScreen currentTab="configuracao" style={{ backgroundColor: palette.background }}>
+      <View style={[styles.root, { backgroundColor: palette.background }]}>
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
@@ -193,8 +191,7 @@ export default function ConfiguracaoScreen() {
               </Text>
             </View>
             <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-              Rede atual: {network.isConnected ? network.transport.toUpperCase() : 'OFFLINE'}
-              {network.isMetered ? ' (medida)' : ''} • {unsyncedCount} pendência(s) na fila
+              {formatNetworkStatus(network)} • {unsyncedCount} pendência(s) na fila
             </Text>
 
             <View style={styles.policyList}>
@@ -441,7 +438,7 @@ export default function ConfiguracaoScreen() {
         </ScrollView>
 
         <SyncQueueSheet visible={isQueueOpen} onClose={() => setIsQueueOpen(false)} />
-      </KeyboardAvoidingView>
+      </View>
     </SwipeableTabScreen>
   );
 }

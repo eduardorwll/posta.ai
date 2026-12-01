@@ -4,20 +4,21 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { Badge, Surface } from '@/components/ui/primitives';
-import { MIN_TOUCH_TARGET, useAppTheme } from '@/constants/theme';
+import { Badge, ErrorBanner, Surface } from '@/components/ui/primitives';
+import { MIN_TOUCH_TARGET, Radii, useAppTheme } from '@/constants/theme';
+import {
+  fetchChannelsAndWorkerStatus,
+  requestDynamicChannelSession,
+  type WorkerStatusInfo,
+} from '@/data/rpaChannels';
 import {
   createDefaultChannelSessions,
-  fetchChannelsAndWorkerStatus,
   getChannelStatusBadge,
-  requestDynamicChannelSession,
   RPA_CHANNELS,
   type CanalSessaoInfo,
   type CanalVenda,
-  type WorkerStatusInfo,
-} from '@/data/rpaChannels';
+} from '@/domain/rpaChannels';
 import { haptic } from '@/lib/haptics';
-import { Radii } from '@/theme/tokens';
 
 function formatLastValidated(iso: string | null): string | null {
   if (!iso) return null;
@@ -160,15 +161,7 @@ export function RpaChannelsCard() {
           : 'Inicie o publicador local no seu computador Linux (Docker e Tailscale) para conectar sessões sem enviar cookies para a nuvem.'}
       </Text>
 
-      {diagnosticError ? (
-        <View
-          style={[
-            styles.errorBox,
-            { backgroundColor: palette.dangerBg, borderColor: palette.danger },
-          ]}>
-          <Text style={[styles.errorText, { color: palette.dangerText }]}>{diagnosticError}</Text>
-        </View>
-      ) : null}
+      {diagnosticError ? <ErrorBanner message={diagnosticError} /> : null}
 
       <View style={styles.channelList}>
         {RPA_CHANNELS.map((canal) => {
@@ -193,7 +186,7 @@ export function RpaChannelsCard() {
                 styles.channelRow,
                 {
                   backgroundColor: palette.surfaceSubtle,
-                  borderColor: sessionInfo?.ultimo_erro ? palette.danger : palette.border,
+                  borderColor: sessionInfo?.ultimo_erro ? palette.dangerText : palette.border,
                   opacity: isAnyConnecting && connectingChannel !== canal.id ? 0.6 : 1,
                 },
               ]}>

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test';
 
 import {
   buildRemoteMediaPath,
+  filterProducts,
   formatBrl,
   generateId,
+  isValidAuthEmail,
   mapRowToProduto,
   parsePrice,
   validateProductInput,
@@ -103,5 +105,50 @@ describe('src/domain/product', () => {
     expect(prod.sync_status).toBe('dirty');
     expect(prod.pending_media_count).toBe(1);
     expect(prod.preco_sugerido).toBe(425);
+  });
+
+  it('filterProducts filtra por status/sync e busca textual; validateProductInput suporta modo edição sem fotos', () => {
+    const items = [
+      mapRowToProduto(
+        {
+          id: '1',
+          nome: 'Jaqueta Jeans',
+          condicao: 'seminovo',
+          categoria: 'roupas_acessorios',
+          preco_usuario: 120,
+          status: 'aguardando_aprovacao',
+        },
+        { sync_status: 'synced', pending_media_count: 0 }
+      ),
+      mapRowToProduto(
+        {
+          id: '2',
+          nome: 'Teclado Mecânico',
+          condicao: 'novo',
+          categoria: 'eletronicos',
+          preco_usuario: 350,
+          status: 'pronto',
+        },
+        { sync_status: 'dirty', pending_media_count: 1 }
+      ),
+    ];
+
+    expect(filterProducts(items, 'pendentes_sync', '').map((p) => p.id)).toEqual(['2']);
+    expect(filterProducts(items, 'revisar_ia', '').map((p) => p.id)).toEqual(['1']);
+    expect(filterProducts(items, 'prontos', 'eletrônicos').map((p) => p.id)).toEqual(['2']);
+
+    expect(
+      validateProductInput({
+        nome: 'Jaqueta Jeans',
+        preco: 120,
+        condicao: 'seminovo',
+        categoria: 'roupas_acessorios',
+        fotosCount: 0,
+        requirePhotos: false,
+      }).valid
+    ).toBe(true);
+
+    expect(isValidAuthEmail('vendedor@posta.ai')).toBe(true);
+    expect(isValidAuthEmail('invalido')).toBe(false);
   });
 });

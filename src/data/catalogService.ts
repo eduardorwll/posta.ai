@@ -110,6 +110,19 @@ function extractStoragePathFromUrl(urlOrPath: string): string | null {
   return null;
 }
 
+function inferPostgrestStatus(
+  error: { code?: string; message?: string; status?: number } | null | undefined,
+  hasData: boolean
+): number | undefined {
+  if (!error && !hasData) return 403; // RLS silencioso (0 linhas retornadas)
+  if (typeof error?.status === 'number') return error.status;
+  const code = error?.code ?? '';
+  if (code === '42501') return 403; // insufficient_privilege / RLS
+  if (code.startsWith('22') || code.startsWith('23')) return 400; // violação de tipo/constraint
+  // Sem código de erro SQL permanente: trata como transitório (rede/5xx) para permitir retry
+  return undefined;
+}
+
 function checkAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw makeRemoteError('Sincronização cancelada.', undefined, 'aborted');
@@ -236,7 +249,7 @@ export class CatalogSyncService {
         attempts: 0,
         next_retry_at: 0,
         last_error: null,
-        created_at: nowMs + 1,
+        created_at: nowMs,
       });
     }
 
@@ -745,7 +758,7 @@ async function createSupabaseTransport(): Promise<CatalogRemoteTransport> {
       if (error || !data) {
         throw makeRemoteError(
           error?.message || 'Supabase não confirmou gravação do produto (RLS).',
-          error ? 403 : 500
+          inferPostgrestStatus(error, Boolean(data))
         );
       }
       return mapRowToProduto(data as Record<string, unknown>, { sync_status: 'synced' });
@@ -785,7 +798,7 @@ async function createSupabaseTransport(): Promise<CatalogRemoteTransport> {
       if (error || !data) {
         throw makeRemoteError(
           error?.message || 'Atualização não confirmada pelo servidor (RLS).',
-          403
+          inferPostgrestStatus(error, Boolean(data))
         );
       }
       return mapRowToProduto(data as Record<string, unknown>, { sync_status: 'synced' });
@@ -808,7 +821,7 @@ async function createSupabaseTransport(): Promise<CatalogRemoteTransport> {
         }
         throw makeRemoteError(
           error?.message || 'Exclusão não confirmada pelo servidor (RLS).',
-          403
+          inferPostgrestStatus(error, Boolean(data))
         );
       }
     },
@@ -880,7 +893,10 @@ export async function getCatalogSyncService(): Promise<CatalogSyncService> {
         deleteLocalFile: mediaMod.deleteLocalMediaFile,
       };
       return new CatalogSyncService(db, transport, media, netMod.setCaptivePortalDetected);
-    })();
+    })().catch((err) => {
+      singletonServicePromise = null;
+      throw err;
+    });
   }
   return singletonServicePromise;
 }

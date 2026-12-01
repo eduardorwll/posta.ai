@@ -11,8 +11,12 @@ export type SyncStatus =
   | 'dirty'
   | 'uploading_media'
   | 'syncing'
-  | 'conflict'
   | 'sync_error';
+
+export interface DraftPhoto {
+  id: string;
+  uri: string;
+}
 
 export type NetworkPolicy =
   | 'hybrid'

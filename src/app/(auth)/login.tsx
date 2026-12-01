@@ -1,5 +1,4 @@
 import {
-  Alert02Icon,
   Login03Icon,
   ViewIcon,
   ViewOffSlashIcon,
@@ -19,11 +18,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/AppHeader';
-import { AppButton, AppInput, Surface } from '@/components/ui/primitives';
-import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import { AppButton, AppInput, ErrorBanner, Surface } from '@/components/ui/primitives';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
+import { isValidAuthEmail } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
 import { useAuthStore } from '@/store/useAuthStore';
-import { Radii } from '@/theme/tokens';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -46,7 +45,7 @@ export default function LoginScreen() {
     clearError();
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
+    if (!isValidAuthEmail(trimmedEmail)) {
       haptic.warning();
       setLocalError('Informe um e-mail válido para continuar.');
       return;
@@ -97,22 +96,7 @@ export default function LoginScreen() {
         <Surface variant="card" style={styles.card} padding={Spacing.four}>
           <Text style={[styles.cardTitle, { color: palette.text }]}>Entrar como Vendedor</Text>
 
-          {errorMessage ? (
-            <View
-              style={[
-                styles.errorBox,
-                { backgroundColor: palette.dangerBg, borderColor: palette.dangerText },
-              ]}
-              accessibilityRole="alert">
-              <HugeiconsIcon
-                icon={Alert02Icon}
-                size={18}
-                color={palette.dangerText}
-                strokeWidth={2.2}
-              />
-              <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMessage}</Text>
-            </View>
-          ) : null}
+          {errorMessage ? <ErrorBanner message={errorMessage} /> : null}
 
           <AppInput
             label="E-mail"

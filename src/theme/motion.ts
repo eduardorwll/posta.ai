@@ -1,4 +1,9 @@
-import { useReducedMotion, withSpring, withTiming } from 'react-native-reanimated';
+import {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 
 import { useSettingsStore } from '@/store/useSettingsStore';
 
@@ -9,14 +14,6 @@ export const MotionTokens = {
     stiffness: 340,
     mass: 0.6,
   },
-  tabSpring: {
-    damping: 22,
-    stiffness: 260,
-    mass: 0.8,
-  },
-  enterDurationMs: 240,
-  staggerStepMs: 40,
-  maxStaggerIndex: 5,
 } as const;
 
 /**
@@ -35,8 +32,27 @@ export function animatePressScale(target: number, motionEnabled: boolean) {
   return withSpring(target, MotionTokens.pressSpring);
 }
 
-export function animateTransition(target: number, motionEnabled: boolean) {
-  'worklet';
-  if (!motionEnabled) return target;
-  return withTiming(target, { duration: MotionTokens.enterDurationMs });
+/**
+ * Hook único de feedback elástico de toque (60/120 FPS sem layout shift).
+ * Substitui as cópias manuais em AppButton, Chip e ProductCard.
+ */
+export function usePressScale(disabled = false) {
+  const motionEnabled = useMotionEnabled();
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return {
+    animatedStyle,
+    onPressIn: () => {
+      if (!disabled) {
+        scale.set(animatePressScale(MotionTokens.pressScale, motionEnabled));
+      }
+    },
+    onPressOut: () => {
+      scale.set(animatePressScale(1, motionEnabled));
+    },
+  };
 }

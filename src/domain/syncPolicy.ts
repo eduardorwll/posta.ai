@@ -222,6 +222,11 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
   return { kind: 'hidden' };
 }
 
+export function formatNetworkStatus(net: NetworkSnapshot): string {
+  const transport = net.isConnected ? net.transport.toUpperCase() : 'OFFLINE';
+  return `Rede atual: ${transport}${net.isMetered ? ' (medida)' : ''}`;
+}
+
 export const MAX_SYNC_ATTEMPTS = 6;
 const BASE_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 300_000; // 5 minutos

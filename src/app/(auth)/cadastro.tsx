@@ -1,5 +1,4 @@
 import {
-  Alert02Icon,
   CheckmarkCircle02Icon,
   Login03Icon,
   UserAdd01Icon,
@@ -21,11 +20,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/AppHeader';
-import { AppButton, AppInput, Surface } from '@/components/ui/primitives';
-import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
+import { AppButton, AppInput, ErrorBanner, Surface } from '@/components/ui/primitives';
+import { MaxContentWidth, MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
+import { isValidAuthEmail, MIN_PASSWORD_LENGTH } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
 import { useAuthStore } from '@/store/useAuthStore';
-import { Radii } from '@/theme/tokens';
 
 export default function CadastroScreen() {
   const router = useRouter();
@@ -50,14 +49,14 @@ export default function CadastroScreen() {
     clearError();
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
+    if (!isValidAuthEmail(trimmedEmail)) {
       haptic.warning();
       setLocalError('Informe um e-mail válido para cadastrar.');
       return;
     }
-    if (password.length < 6) {
+    if (password.length < MIN_PASSWORD_LENGTH) {
       haptic.warning();
-      setLocalError('A senha deve conter no mínimo 6 caracteres.');
+      setLocalError(`A senha deve conter no mínimo ${MIN_PASSWORD_LENGTH} caracteres.`);
       return;
     }
     if (password !== confirmPassword) {
@@ -136,22 +135,7 @@ export default function CadastroScreen() {
           <Surface variant="card" style={styles.card} padding={Spacing.four}>
             <Text style={[styles.cardTitle, { color: palette.text }]}>Criar Conta de Vendedor</Text>
 
-            {errorMessage ? (
-              <View
-                style={[
-                  styles.errorBox,
-                  { backgroundColor: palette.dangerBg, borderColor: palette.dangerText },
-                ]}
-                accessibilityRole="alert">
-                <HugeiconsIcon
-                  icon={Alert02Icon}
-                  size={18}
-                  color={palette.dangerText}
-                  strokeWidth={2.2}
-                />
-                <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMessage}</Text>
-              </View>
-            ) : null}
+            {errorMessage ? <ErrorBanner message={errorMessage} /> : null}
 
             <AppInput
               label="E-mail"

@@ -54,8 +54,8 @@ export function PhotoCarousel({ fotos }: PhotoCarouselProps) {
               style={styles.image}
             />
             {index === 0 ? (
-              <View style={[styles.coverTag, { backgroundColor: palette.badgeCover }]}>
-                <Text style={[styles.coverTagText, { color: palette.onBadgeCover }]}>
+              <View style={[styles.coverTag, { backgroundColor: palette.pastelPeach }]}>
+                <Text style={[styles.coverTagText, { color: palette.onPastelPeach }]}>
                   Foto Principal (Capa)
                 </Text>
               </View>

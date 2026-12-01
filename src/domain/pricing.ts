@@ -94,3 +94,11 @@ export function calcularCompetitividadePreco(
     hint: `${deltaPercent}% acima do sugerido — pode levar mais tempo para vender.`,
   };
 }
+
+export function getCompetitivenessTone(
+  zona?: PriceCompetitiveness['zona'] | null
+): 'success' | 'mint' | 'peach' {
+  if (zona === 'super_competitivo') return 'success';
+  if (zona === 'preco_justo') return 'mint';
+  return 'peach';
+}

@@ -35,7 +35,6 @@ const REQUIRED_TEXT_PAIRS: Array<[keyof BotanicoPalette, keyof BotanicoPalette]>
   ['successText', 'successBg'],
   ['warningText', 'warningBg'],
   ['dangerText', 'dangerBg'],
-  ['onBadgeCover', 'badgeCover'],
 ];
 
 describe('Paleta Botânico Pastel — Guarda Automatizada de Contraste WCAG AA (>= 4.5:1)', () => {

@@ -1,31 +1,32 @@
-import React from 'react';
-import { StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
-import { GestureDetector, Gesture } from 'react-native-gesture-handler';
-import Animated from 'react-native-reanimated';
 import { router } from 'expo-router';
+import React from 'react';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { haptic } from '@/lib/haptics';
 
+/** Ordem canônica das abas principais (fonte única para navegação por swipe). */
+export const TAB_ORDER = ['captura', 'produtos', 'configuracao'] as const;
+export type MainTabName = (typeof TAB_ORDER)[number];
+
 interface SwipeableTabScreenProps {
   children: React.ReactNode;
-  previousTab?: string;
-  nextTab?: string;
+  currentTab: MainTabName;
   style?: StyleProp<ViewStyle>;
 }
 
 /**
  * Envolve a tela de aba com detecção de gesto de deslize lateral (swipe)
  * para transição rápida entre abas com feedback tátil (haptics).
- *
- * Configurado com failOffsetY estrito para priorizar rolagens verticais nativas
- * em ScrollViews e FlatLists sem interrupções indesejadas.
  */
-export function SwipeableTabScreen({
-  children,
-  previousTab,
-  nextTab,
-  style,
-}: SwipeableTabScreenProps) {
+export function SwipeableTabScreen({ children, currentTab, style }: SwipeableTabScreenProps) {
+  const currentIndex = TAB_ORDER.indexOf(currentTab);
+  const previousTab = currentIndex > 0 ? `/(tabs)/${TAB_ORDER[currentIndex - 1]}` : null;
+  const nextTab =
+    currentIndex >= 0 && currentIndex < TAB_ORDER.length - 1
+      ? `/(tabs)/${TAB_ORDER[currentIndex + 1]}`
+      : null;
+
   const panGesture = Gesture.Pan()
     .runOnJS(true)
     .activeOffsetX([-30, 30])
@@ -34,23 +35,24 @@ export function SwipeableTabScreen({
       const distanceThreshold = 45;
       const velocityThreshold = 250;
 
-      // Deslize da direita para a esquerda (próxima aba)
-      if ((event.translationX < -distanceThreshold || event.velocityX < -velocityThreshold) && nextTab) {
+      if (
+        (event.translationX < -distanceThreshold || event.velocityX < -velocityThreshold) &&
+        nextTab
+      ) {
         haptic.selection();
-        router.navigate(nextTab as any);
-      }
-      // Deslize da esquerda para a direita (aba anterior)
-      else if ((event.translationX > distanceThreshold || event.velocityX > velocityThreshold) && previousTab) {
+        router.navigate(nextTab as never);
+      } else if (
+        (event.translationX > distanceThreshold || event.velocityX > velocityThreshold) &&
+        previousTab
+      ) {
         haptic.selection();
-        router.navigate(previousTab as any);
+        router.navigate(previousTab as never);
       }
     });
 
   return (
     <GestureDetector gesture={panGesture}>
-      <Animated.View style={[styles.container, style]}>
-        {children}
-      </Animated.View>
+      <View style={[styles.container, style]}>{children}</View>
     </GestureDetector>
   );
 }

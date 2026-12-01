@@ -144,7 +144,8 @@ export default function ProdutoDetalheScreen() {
     preco: precoValor,
     condicao,
     categoria,
-    fotosCount: Math.max(1, produtoAtual?.fotos.length ?? 1),
+    fotosCount: produtoAtual?.fotos.length ?? 0,
+    requirePhotos: false,
   });
 
   const handleAcionarIa = useCallback(async () => {
@@ -254,7 +255,7 @@ export default function ProdutoDetalheScreen() {
             if (activeActionRef.current !== 'idle') return;
             setAction('deleting');
             try {
-              await removerProduto(id, produtoAtual.fotos);
+              await removerProduto(id);
               haptic.success();
               router.back();
             } catch (err: unknown) {

@@ -84,22 +84,24 @@ export function AiEnrichmentCard({
                 : 'Analise as fotos deste produto para gerar título comercial, descrições e faixa de preço sugerida.'}
       </Text>
 
-      {isPublished ? null : waitingPhotos && onForceUploadPhotos ? (
-        <AppButton
-          label="Enviar Fotos Agora (Usar Rede Atual)"
-          variant="peach"
-          compact
-          disabled={disabled}
-          icon={
-            <HugeiconsIcon
-              icon={CloudIcon}
-              size={18}
-              color={palette.onPastelPeach}
-              strokeWidth={2.2}
-            />
-          }
-          onPress={onForceUploadPhotos}
-        />
+      {isPublished ? null : waitingPhotos ? (
+        onForceUploadPhotos ? (
+          <AppButton
+            label="Enviar Fotos Agora (Usar Rede Atual)"
+            variant="peach"
+            compact
+            disabled={disabled}
+            icon={
+              <HugeiconsIcon
+                icon={CloudIcon}
+                size={18}
+                color={palette.onPastelPeach}
+                strokeWidth={2.2}
+              />
+            }
+            onPress={onForceUploadPhotos}
+          />
+        ) : null
       ) : (
         <AppButton
           label={

@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { AppButton, Badge, Surface } from '@/components/ui/primitives';
 import { useAppTheme } from '@/constants/theme';
-import { calcularCompetitividadePreco } from '@/domain/pricing';
+import { calcularCompetitividadePreco, getCompetitivenessTone } from '@/domain/pricing';
 import { formatBrl } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
 import { Radii } from '@/theme/tokens';
@@ -41,12 +41,7 @@ export function MarketPriceGauge({
   }
 
   const comp = calcularCompetitividadePreco(precoUsuario, precoSugerido);
-  const badgeTone =
-    comp?.zona === 'super_competitivo'
-      ? 'success'
-      : comp?.zona === 'preco_justo'
-        ? 'mint'
-        : 'peach';
+  const badgeTone = getCompetitivenessTone(comp?.zona);
 
   // Posição relativa (0% a 100%) do preço do vendedor na régua [0.6x .. 1.4x] do sugerido
   const minBound = precoSugerido * 0.6;

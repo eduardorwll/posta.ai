@@ -6,7 +6,6 @@ export interface EphemeralSessionTicket {
   canal: SupportedRpaChannel;
   createdAtMs: number;
   expiresAtMs: number;
-  used: boolean;
 }
 
 export interface VncSessionGrant {
@@ -75,7 +74,6 @@ export class EphemeralSessionStore {
       canal,
       createdAtMs: nowMs,
       expiresAtMs: nowMs + this.ttlMs,
-      used: false,
     };
     this.tickets.set(token, ticket);
     return ticket;
@@ -103,10 +101,6 @@ export class EphemeralSessionStore {
       return { valid: false, reason: 'not_found_or_expired' };
     }
 
-    if (matched.used) {
-      return { valid: false, reason: 'already_used' };
-    }
-
     if (nowMs > matched.expiresAtMs) {
       this.tickets.delete(matched.token);
       return { valid: false, reason: 'expired' };
@@ -116,7 +110,6 @@ export class EphemeralSessionStore {
       return { valid: false, reason: 'tenant_mismatch' };
     }
 
-    matched.used = true;
     this.tickets.delete(matched.token);
     return { valid: true, ticket: matched };
   }
@@ -184,7 +177,7 @@ export class EphemeralSessionStore {
   pruneExpired(nowMs = Date.now()): number {
     let removed = 0;
     for (const [key, ticket] of this.tickets.entries()) {
-      if (ticket.used || nowMs > ticket.expiresAtMs) {
+      if (nowMs > ticket.expiresAtMs) {
         this.tickets.delete(key);
         removed += 1;
       }

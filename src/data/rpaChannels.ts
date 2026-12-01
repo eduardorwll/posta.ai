@@ -1,28 +1,12 @@
 import {
   createDefaultChannelSessions,
-  getChannelStatusBadge,
-  RPA_CHANNELS,
   validateHttpsWorkerUrl,
-  type CanalMetadata,
   type CanalSessaoInfo,
   type CanalVenda,
-  type ChannelBadgeTone,
   type StatusSessaoCanal,
 } from '@/domain/rpaChannels';
 import { createDefensiveFetch } from '@/lib/defensiveFetch';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
-
-export {
-  createDefaultChannelSessions,
-  getChannelStatusBadge,
-  RPA_CHANNELS,
-  validateHttpsWorkerUrl,
-  type CanalMetadata,
-  type CanalSessaoInfo,
-  type CanalVenda,
-  type ChannelBadgeTone,
-  type StatusSessaoCanal,
-};
 
 export interface WorkerStatusInfo {
   online: boolean;

@@ -6,13 +6,10 @@
  */
 
 export const Spacing = {
-  half: 2,
-  one: 4,
   two: 8,
   three: 16,
   four: 24,
   five: 32,
-  six: 64,
 } as const;
 
 export const Radii = {
@@ -57,19 +54,6 @@ export interface BotanicoPalette {
   warningText: string;
   dangerBg: string;
   dangerText: string;
-
-  // Aliases semânticos legados para compatibilidade limpa
-  headline: string;
-  paragraph: string;
-  paragraphMuted: string;
-  highlight: string;
-  onHighlight: string;
-  tertiary: string;
-  success: string;
-  warning: string;
-  danger: string;
-  badgeCover: string;
-  onBadgeCover: string;
 }
 
 export const BotanicoPalettes: Record<'light' | 'dark', BotanicoPalette> = {
@@ -99,18 +83,6 @@ export const BotanicoPalettes: Record<'light' | 'dark', BotanicoPalette> = {
     warningText: '#7A4100',
     dangerBg: '#FADBD8',
     dangerText: '#8E1B1B',
-
-    headline: '#132A23',
-    paragraph: '#3E5D53',
-    paragraphMuted: '#3E5D53',
-    highlight: '#1F6F5B',
-    onHighlight: '#FFFFFF',
-    tertiary: '#8E1B1B',
-    success: '#0F5138',
-    warning: '#7A4100',
-    danger: '#8E1B1B',
-    badgeCover: '#FDE2C8',
-    onBadgeCover: '#5C2D0C',
   },
   dark: {
     background: '#111A18',
@@ -138,18 +110,6 @@ export const BotanicoPalettes: Record<'light' | 'dark', BotanicoPalette> = {
     warningText: '#F8D186',
     dangerBg: '#3D1D20',
     dangerText: '#F7B2B7',
-
-    headline: '#EDF5F1',
-    paragraph: '#A5C0B6',
-    paragraphMuted: '#A5C0B6',
-    highlight: '#9BDAC1',
-    onHighlight: '#0E241D',
-    tertiary: '#F7B2B7',
-    success: '#9CE5C9',
-    warning: '#F8D186',
-    danger: '#F7B2B7',
-    badgeCover: '#F7C59F',
-    onBadgeCover: '#2D1605',
   },
 };
 

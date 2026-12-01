@@ -1,5 +1,3 @@
-import { Alert02Icon } from '@hugeicons/core-free-icons';
-import { HugeiconsIcon } from '@hugeicons/react-native';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -22,7 +20,7 @@ import { PhotoGrid, type GridPhoto } from '@/components/PhotoGrid';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
 import { SyncStatusBar } from '@/components/SyncStatusBar';
-import { AppButton, AppInput, Surface } from '@/components/ui/primitives';
+import { AppButton, AppInput, ErrorBanner, Surface } from '@/components/ui/primitives';
 import { MaxContentWidth, Spacing, useAppTheme } from '@/constants/theme';
 import { persistPhotoToMediaQueue } from '@/data/mediaQueue';
 import {
@@ -228,7 +226,7 @@ export default function CapturaScreen() {
   }
 
   return (
-    <SwipeableTabScreen nextTab="/(tabs)/produtos">
+    <SwipeableTabScreen currentTab="captura">
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.root, { backgroundColor: palette.background }]}>
@@ -309,24 +307,7 @@ export default function CapturaScreen() {
             />
           </Surface>
 
-          {serverError ? (
-            <View
-              style={[
-                styles.errorCard,
-                { backgroundColor: palette.dangerBg, borderColor: palette.dangerText },
-              ]}
-              accessibilityRole="alert">
-              <HugeiconsIcon
-                icon={Alert02Icon}
-                size={18}
-                color={palette.dangerText}
-                strokeWidth={2.2}
-              />
-              <Text style={[styles.errorCardText, { color: palette.dangerText }]}>
-                {serverError}
-              </Text>
-            </View>
-          ) : null}
+          {serverError ? <ErrorBanner message={serverError} /> : null}
 
           <AppButton
             label={
