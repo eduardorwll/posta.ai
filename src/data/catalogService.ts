@@ -559,10 +559,13 @@ export class CatalogSyncService {
                 await this.db.removeOutboxItem(userId, item.id);
                 continue;
               }
-              // Gating obrigatório: só aciona IA quando 100% das fotos estiverem no Storage
+              // Gating obrigatório: só aciona IA quando 100% das fotos estiverem no Storage e item não publicado
               const aiCheck = canTriggerAiEnrichment(localProd, net);
               if (!aiCheck.allowed) {
-                // Mantém na fila sem incrementar erro nem queimar cota
+                if (aiCheck.reason === 'already_published') {
+                  await this.db.removeOutboxItem(userId, item.id);
+                }
+                // Mantém na fila (se offline/media_pending) sem incrementar erro nem queimar cota
                 continue;
               }
 

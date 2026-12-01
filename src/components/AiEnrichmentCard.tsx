@@ -10,6 +10,7 @@ import { Radii } from '@/theme/tokens';
 interface AiEnrichmentCardProps {
   isProcessing: boolean;
   alreadyEnriched: boolean;
+  isPublished?: boolean;
   pendingMediaCount: number;
   disabled?: boolean;
   onTriggerAi: () => void;
@@ -19,6 +20,7 @@ interface AiEnrichmentCardProps {
 export function AiEnrichmentCard({
   isProcessing,
   alreadyEnriched,
+  isPublished = false,
   pendingMediaCount,
   disabled = false,
   onTriggerAi,
@@ -71,16 +73,18 @@ export function AiEnrichmentCard({
           styles.description,
           { color: isProcessing ? palette.onPastelLavender : palette.textMuted },
         ]}>
-        {waitingPhotos
-          ? `Falta enviar ${pendingMediaCount} foto(s) para o Storage antes de analisar com a IA. No modo Híbrido, o envio automático ocorre ao conectar no Wi-Fi.`
-          : isProcessing
-            ? 'Analisando as fotos e estimando referência de preço C2C no mercado brasileiro…'
-            : alreadyEnriched
-              ? 'Você pode regenerar título, descrições e estimativa de preço ou editar os campos abaixo.'
-              : 'Analise as fotos deste produto para gerar título comercial, descrições e faixa de preço sugerida.'}
+        {isPublished
+          ? 'Este anúncio já foi publicado. Para evitar divergências com o marketplace, a regeneração por IA fica bloqueada.'
+          : waitingPhotos
+            ? `Falta enviar ${pendingMediaCount} foto(s) para o Storage antes de analisar com a IA. No modo Híbrido, o envio automático ocorre ao conectar no Wi-Fi.`
+            : isProcessing
+              ? 'Analisando as fotos e estimando referência de preço C2C no mercado brasileiro…'
+              : alreadyEnriched
+                ? 'Você pode regenerar título, descrições e estimativa de preço ou editar os campos abaixo.'
+                : 'Analise as fotos deste produto para gerar título comercial, descrições e faixa de preço sugerida.'}
       </Text>
 
-      {waitingPhotos && onForceUploadPhotos ? (
+      {isPublished ? null : waitingPhotos && onForceUploadPhotos ? (
         <AppButton
           label="Enviar Fotos Agora (Usar Rede Atual)"
           variant="peach"

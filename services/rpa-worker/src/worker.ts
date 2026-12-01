@@ -16,6 +16,11 @@ import {
   getEnabledChannels,
   isAuthenticatedChannelSession,
 } from './channelDetectors.ts';
+import {
+  INITIAL_BROWSER_SESSION_STATE,
+  transitionBrowserSession,
+  type BrowserSessionState,
+} from './sessionMachine.ts';
 import { EphemeralSessionStore, type SupportedRpaChannel } from './sessionTokens.ts';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -33,6 +38,7 @@ const ACTIVE_CHANNELS = getEnabledChannels(ENABLE_OLX);
 const MAX_BODY_BYTES = 64 * 1024;
 const VNC_COOKIE_NAME = 'posta_vnc_grant';
 const INTERACTIVE_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
+const AUTH_FLUSH_DELAY_MS = 4_000;
 const SUPABASE_TIMEOUT_MS = 15_000;
 
 if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !OWNER_USER_ID) {
@@ -54,14 +60,10 @@ const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   },
 });
 
-interface ActiveBrowserSession {
-  userId: string;
-  canal: SupportedRpaChannel;
-  startedAtMs: number;
-  close: () => Promise<void>;
-}
-
-let activeBrowserSession: ActiveBrowserSession | null = null;
+let browserState: BrowserSessionState = INITIAL_BROWSER_SESSION_STATE;
+let activeCloseHandler: ((errorMessage?: string) => Promise<void>) | null = null;
+let inFlightLaunchPromise: Promise<void> | null = null;
+let shuttingDown = false;
 let heartbeatInFlight = false;
 let pollInFlight = false;
 
@@ -128,7 +130,6 @@ async function ensureProfileDir(userId: string, canal: SupportedRpaChannel): Pro
   const safeUser = userId.replace(/[^a-zA-Z0-9-]/g, '');
   const dir = join(PROFILES_DIR, safeUser, canal);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  // Remove locks residuais deixados caso o container tenha sofrido queda abrupta
   await Promise.all([
     rm(join(dir, 'SingletonLock'), { force: true }).catch(() => {}),
     rm(join(dir, 'SingletonSocket'), { force: true }).catch(() => {}),
@@ -150,57 +151,69 @@ async function authenticateBearer(req: IncomingMessage): Promise<{ userId: strin
 
 /**
  * Abre o perfil persistente `(userId, canal)` em viewport mobile (`390x844`)
- * no display virtual (Xvfb + noVNC) com exclusividade single-flight.
- * Aguarda o Chromium abrir e navegar antes de liberar a URL ao celular.
+ * governado pela máquina explícita `BrowserSessionState`:
+ * `idle -> launching (síncrono!) -> awaiting_login <-> verifying -> authenticated_flushing -> closing -> idle`.
  */
 async function launchInteractiveLoginSession(
   userId: string,
   canal: SupportedRpaChannel
 ): Promise<void> {
-  if (activeBrowserSession) {
-    throw new HttpPayloadError(
-      409,
-      `Já existe uma sessão interativa em andamento (${activeBrowserSession.canal}). Conclua ou aguarde o encerramento.`
-    );
+  if (shuttingDown) {
+    throw new HttpPayloadError(503, 'Worker em encerramento.');
   }
 
-  const { chromium } = await import('patchright');
-  const profileDir = await ensureProfileDir(userId, canal);
-  const spec = CHANNEL_LOGIN_SPECS[canal];
+  // Trava síncrona ANTES do primeiro `await` — elimina corrida de SingletonLock
+  const begin = transitionBrowserSession(browserState, {
+    type: 'BEGIN_LAUNCH',
+    userId,
+    canal,
+    nowMs: Date.now(),
+  });
+  if (!begin.accepted) {
+    const busyCanal = browserState.phase !== 'idle' ? browserState.canal : canal;
+    throw new HttpPayloadError(
+      409,
+      `Já existe uma sessão interativa em andamento (${busyCanal}). Conclua ou aguarde o encerramento.`
+    );
+  }
+  browserState = begin.state;
 
-  await supabaseAdmin.from('canal_sessoes').upsert(
-    {
-      user_id: userId,
-      canal,
-      status: 'aguardando_login',
-      ultimo_erro: null,
-    },
-    { onConflict: 'user_id,canal' }
-  );
-
-  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | null = null;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  let closed = false;
-  let authenticated = false;
+  let context: {
+    pages: () => unknown[];
+    newPage: () => Promise<unknown>;
+    cookies: () => Promise<{ name: string; value: string; domain?: string }[]>;
+    close: () => Promise<void>;
+    on: (event: string, listener: () => void) => void;
+  } | null = null;
+  let sessionTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let flushTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
   const closeSession = async (errorMessage?: string) => {
-    if (closed) return;
-    closed = true;
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-      timeoutId = null;
+    const closing = transitionBrowserSession(browserState, { type: 'BEGIN_CLOSE' });
+    if (!closing.accepted || closing.state.phase !== 'closing') {
+      return;
     }
+    browserState = closing.state;
+    const wasAuthenticated = closing.state.authenticated;
+
+    if (sessionTimeoutId) {
+      clearTimeout(sessionTimeoutId);
+      sessionTimeoutId = null;
+    }
+    if (flushTimeoutId) {
+      clearTimeout(flushTimeoutId);
+      flushTimeoutId = null;
+    }
+
     sessionStore.revokeVncGrantsForUserChannel(userId, canal);
-    if (activeBrowserSession?.canal === canal && activeBrowserSession.userId === userId) {
-      activeBrowserSession = null;
-    }
 
     if (context) {
-      await context.close().catch(() => {});
+      const ctxToClose = context;
       context = null;
+      await ctxToClose.close().catch(() => {});
     }
 
-    if (!authenticated && errorMessage) {
+    if (!wasAuthenticated && errorMessage) {
       await supabaseAdmin
         .from('canal_sessoes')
         .upsert(
@@ -214,84 +227,159 @@ async function launchInteractiveLoginSession(
         )
         .catch(() => {});
     }
+
+    activeCloseHandler = null;
+    browserState = transitionBrowserSession(browserState, { type: 'FINISH_CLOSE' }).state;
   };
 
-  try {
-    context = await chromium.launchPersistentContext(profileDir, {
-      headless: false,
-      viewport: { width: 390, height: 844 },
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
-    });
+  activeCloseHandler = closeSession;
 
-    activeBrowserSession = {
-      userId,
-      canal,
-      startedAtMs: Date.now(),
-      close: () => closeSession(),
-    };
+  const launchTask = (async () => {
+    try {
+      const spec = CHANNEL_LOGIN_SPECS[canal];
+      const { chromium } = await import('patchright');
+      if (shuttingDown) throw new Error('Worker encerrado durante inicialização.');
 
-    const page = context.pages()[0] ?? (await context.newPage());
-    await page.goto(spec.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      const profileDir = await ensureProfileDir(userId, canal);
+      if (shuttingDown) throw new Error('Worker encerrado durante preparação do perfil.');
 
-    timeoutId = setTimeout(() => {
-      void closeSession('Tempo limite de 5 minutos esgotado antes de concluir o login.');
-    }, INTERACTIVE_SESSION_TIMEOUT_MS);
-
-    let checking = false;
-    const verifyAuthState = async (candidateUrl: string) => {
-      if (closed || authenticated || checking || !context) return;
-      checking = true;
-      try {
-        const cookies = await context.cookies();
-        if (!isAuthenticatedChannelSession(canal, candidateUrl, cookies)) {
-          return;
-        }
-        authenticated = true;
-
-        await supabaseAdmin.from('canal_sessoes').upsert(
-          {
-            user_id: userId,
-            canal,
-            status: 'conectado',
-            ultima_validacao_at: new Date().toISOString(),
-            ultimo_erro: null,
-          },
-          { onConflict: 'user_id,canal' }
-        );
-
-        await supabaseAdmin
-          .from('publicacao_jobs')
-          .update({ status: 'queued' })
-          .eq('user_id', userId)
-          .eq('canal', canal)
-          .eq('status', 'aguardando_reauth');
-
-        // Aguarda 4s para persistência final de cookies/IndexedDB antes de fechar o contexto
-        setTimeout(() => {
-          void closeSession();
-        }, 4_000);
-      } catch (err) {
-        console.error('[rpa-worker] Erro ao verificar conclusão de login:', err);
-      } finally {
-        checking = false;
-      }
-    };
-
-    page.on('framenavigated', (frame) => {
-      if (frame !== page.mainFrame()) return;
-      void verifyAuthState(frame.url());
-    });
-
-    context.on('close', () => {
-      void closeSession(
-        authenticated ? undefined : 'Navegador encerrado antes de confirmar o login.'
+      await supabaseAdmin.from('canal_sessoes').upsert(
+        {
+          user_id: userId,
+          canal,
+          status: 'aguardando_login',
+          ultimo_erro: null,
+        },
+        { onConflict: 'user_id,canal' }
       );
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Falha ao abrir página de login do canal.';
-    await closeSession(msg);
-    throw new HttpPayloadError(502, `Não foi possível abrir o navegador para ${canal}: ${msg}`);
-  }
+      if (shuttingDown) throw new Error('Worker encerrado antes de abrir o navegador.');
+
+      const launchedContext = await chromium.launchPersistentContext(profileDir, {
+        headless: false,
+        viewport: { width: 390, height: 844 },
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+      context = launchedContext as unknown as typeof context;
+
+      if (shuttingDown) {
+        throw new Error('Worker encerrado logo após abrir o navegador.');
+      }
+
+      const page = launchedContext.pages()[0] ?? (await launchedContext.newPage());
+      await page.goto(spec.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+
+      if (shuttingDown) {
+        throw new Error('Worker encerrado após carregamento da página de login.');
+      }
+
+      const ready = transitionBrowserSession(browserState, { type: 'LAUNCH_READY' });
+      if (!ready.accepted) {
+        throw new Error('Sessão foi cancelada antes de ficar pronta.');
+      }
+      browserState = ready.state;
+
+      sessionTimeoutId = setTimeout(() => {
+        void closeSession('Tempo limite de 5 minutos esgotado antes de concluir o login.');
+      }, INTERACTIVE_SESSION_TIMEOUT_MS);
+
+      const verifyAuthState = async (candidateUrl: string) => {
+        const nav = transitionBrowserSession(browserState, {
+          type: 'NAVIGATION_DETECTED',
+          url: candidateUrl,
+        });
+        browserState = nav.state;
+        if (!nav.accepted || !context) return;
+
+        let urlToCheck: string | null = candidateUrl;
+        while (urlToCheck && context && browserState.phase === 'verifying') {
+          try {
+            const cookies = await context.cookies();
+            if (browserState.phase !== 'verifying') {
+              return;
+            }
+
+            if (isAuthenticatedChannelSession(canal, urlToCheck, cookies)) {
+              const authDone = transitionBrowserSession(browserState, {
+                type: 'VERIFY_AUTHENTICATED',
+              });
+              browserState = authDone.state;
+              if (!authDone.accepted) return;
+
+              // Cancela o timeout de 5 min imediatamente para nunca sobrescrever `'conectado'`
+              if (sessionTimeoutId) {
+                clearTimeout(sessionTimeoutId);
+                sessionTimeoutId = null;
+              }
+
+              await supabaseAdmin.from('canal_sessoes').upsert(
+                {
+                  user_id: userId,
+                  canal,
+                  status: 'conectado',
+                  ultima_validacao_at: new Date().toISOString(),
+                  ultimo_erro: null,
+                },
+                { onConflict: 'user_id,canal' }
+              );
+
+              await supabaseAdmin
+                .from('publicacao_jobs')
+                .update({ status: 'queued' })
+                .eq('user_id', userId)
+                .eq('canal', canal)
+                .eq('status', 'aguardando_reauth');
+
+              flushTimeoutId = setTimeout(() => {
+                void closeSession();
+              }, AUTH_FLUSH_DELAY_MS);
+              return;
+            }
+
+            const unauth = transitionBrowserSession(browserState, {
+              type: 'VERIFY_UNAUTHENTICATED',
+            });
+            browserState = unauth.state;
+
+            if (unauth.recheckUrl) {
+              const nextCheck = transitionBrowserSession(browserState, {
+                type: 'NAVIGATION_DETECTED',
+                url: unauth.recheckUrl,
+              });
+              browserState = nextCheck.state;
+              urlToCheck = nextCheck.accepted ? unauth.recheckUrl : null;
+            } else {
+              urlToCheck = null;
+            }
+          } catch (err) {
+            console.error('[rpa-worker] Erro ao verificar conclusão de login:', err);
+            const fallback = transitionBrowserSession(browserState, {
+              type: 'VERIFY_UNAUTHENTICATED',
+            });
+            browserState = fallback.state;
+            urlToCheck = null;
+          }
+        }
+      };
+
+      page.on('framenavigated', (frame) => {
+        if (frame !== page.mainFrame()) return;
+        void verifyAuthState(frame.url());
+      });
+
+      launchedContext.on('close', () => {
+        void closeSession('Navegador encerrado antes de confirmar o login.');
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao abrir página de login do canal.';
+      await closeSession(msg);
+      throw new HttpPayloadError(502, `Não foi possível abrir o navegador para ${canal}: ${msg}`);
+    } finally {
+      inFlightLaunchPromise = null;
+    }
+  })();
+
+  inFlightLaunchPromise = launchTask;
+  await launchTask;
 }
 
 function proxyVncHttp(req: IncomingMessage, res: ServerResponse, pathnameAndQuery: string) {
@@ -367,7 +455,7 @@ function handleVncUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
 }
 
 async function publishHeartbeat() {
-  if (heartbeatInFlight) return;
+  if (heartbeatInFlight || shuttingDown) return;
   heartbeatInFlight = true;
   try {
     const { error } = await supabaseAdmin.from('worker_heartbeat').upsert(
@@ -392,7 +480,7 @@ async function publishHeartbeat() {
 }
 
 async function pollPublicationQueue() {
-  if (!ENABLE_JOB_POLLING || pollInFlight || activeBrowserSession) return;
+  if (!ENABLE_JOB_POLLING || pollInFlight || shuttingDown || browserState.phase !== 'idle') return;
   pollInFlight = true;
   try {
     const { data: claimed, error } = await supabaseAdmin.rpc('claim_next_publication_job', {
@@ -426,10 +514,11 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/health') {
       return sendJson(res, 200, {
-        ok: true,
+        ok: !shuttingDown,
         worker_id: WORKER_ID,
         active_channels: ACTIVE_CHANNELS,
-        interactive_session: activeBrowserSession?.canal ?? null,
+        browser_phase: browserState.phase,
+        interactive_session: browserState.phase !== 'idle' ? browserState.canal : null,
         active_tickets: sessionStore.size(),
         active_vnc_grants: sessionStore.activeGrantsCount(),
       });
@@ -457,8 +546,19 @@ const server = createServer(async (req, res) => {
         });
       }
 
-      // Garante abertura do navegador ANTES de emitir ticket e responder 200
       await launchInteractiveLoginSession(auth.userId, canal);
+
+      // Garante que a sessão permaneceu ativa após o launch antes de emitir o ticket
+      if (
+        browserState.phase !== 'awaiting_login' ||
+        browserState.userId !== auth.userId ||
+        browserState.canal !== canal
+      ) {
+        return sendJson(res, 409, {
+          error: 'A sessão interativa foi encerrada antes de liberar o acesso. Tente novamente.',
+        });
+      }
+
       const ticket = sessionStore.issue(auth.userId, canal);
 
       return sendJson(res, 200, {
@@ -467,7 +567,6 @@ const server = createServer(async (req, res) => {
       });
     }
 
-    // Troca ticket efêmero de uso único por cookie HttpOnly e redireciona limpando a URL
     if (req.method === 'GET' && url.pathname === '/vnc/auth') {
       const candidateTicket = url.searchParams.get('ticket') ?? '';
       const exchanged = sessionStore.exchangeForVncGrant(candidateTicket, OWNER_USER_ID);
@@ -498,7 +597,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // Todas as demais rotas `/vnc/*` exigem cookie HttpOnly válido emitido via `/vnc/auth`
     if (url.pathname.startsWith('/vnc')) {
       const cookies = parseCookies(req.headers.cookie);
       const grant = sessionStore.validateVncGrant(cookies[VNC_COOKIE_NAME] ?? '');
@@ -532,12 +630,20 @@ const pollTimer = setInterval(() => {
 }, 15_000);
 
 async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[rpa-worker] Recebido ${signal}. Encerrando sessões com segurança...`);
   clearInterval(heartbeatTimer);
   clearInterval(pollTimer);
-  if (activeBrowserSession) {
-    await activeBrowserSession.close().catch(() => {});
+
+  // Aguarda um eventual launch em curso abortar/fechar seu Chromium antes de encerrar
+  if (inFlightLaunchPromise) {
+    await inFlightLaunchPromise.catch(() => {});
   }
+  if (activeCloseHandler) {
+    await activeCloseHandler().catch(() => {});
+  }
+
   server.close(() => {
     process.exit(0);
   });

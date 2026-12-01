@@ -1,7 +1,7 @@
 import { Alert02Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -44,7 +44,7 @@ export default function CapturaScreen() {
   const { palette } = useAppTheme();
 
   const cadastrarProduto = useProductStore((s) => s.cadastrarProduto);
-  const isLoading = useProductStore((s) => s.isLoading);
+  const isCreating = useProductStore((s) => s.pendingOps.creating > 0);
   const clearError = useProductStore((s) => s.clearError);
   const network = useProductStore((s) => s.networkSnapshot);
 
@@ -65,11 +65,15 @@ export default function CapturaScreen() {
     clearDraft,
   } = useDraftStore();
 
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [pendingPhotoOps, setPendingPhotoOps] = useState(0);
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
+
+  const submittingRef = useRef(false);
+  const draftGenerationRef = useRef(0);
+  const isProcessing = pendingPhotoOps > 0;
 
   const remaining = MAX_PRODUCT_PHOTOS - photos.length;
   const priceValue = parsePrice(price);
@@ -106,18 +110,24 @@ export default function CapturaScreen() {
   // Persiste imediatamente cada foto capturada/selecionada em `media_queue/` (imune a limpeza do cacheDir)
   const persistSelectedUris = useCallback(
     async (uris: string[]) => {
-      setIsProcessing(true);
+      const startGeneration = draftGenerationRef.current;
+      setPendingPhotoOps((count) => count + 1);
       try {
         const persistedPhotos: GridPhoto[] = [];
         for (const rawUri of uris) {
           const saved = await persistPhotoToMediaQueue(rawUri, generateId());
           persistedPhotos.push({ id: saved.mediaId, uri: saved.localUri });
         }
-        addPhotos(persistedPhotos);
+        // Só anexa ao rascunho se o usuário não finalizou/limpou o formulário durante a cópia
+        if (draftGenerationRef.current === startGeneration) {
+          addPhotos(persistedPhotos);
+        }
       } catch {
-        setServerError('Não foi possível salvar a foto localmente. Tente novamente.');
+        if (draftGenerationRef.current === startGeneration) {
+          setServerError('Não foi possível salvar a foto localmente. Tente novamente.');
+        }
       } finally {
-        setIsProcessing(false);
+        setPendingPhotoOps((count) => Math.max(0, count - 1));
       }
     },
     [addPhotos]
@@ -162,6 +172,7 @@ export default function CapturaScreen() {
   }
 
   function resetForm() {
+    draftGenerationRef.current += 1;
     clearDraft();
     setSubmitted(false);
     setServerError(null);
@@ -169,6 +180,10 @@ export default function CapturaScreen() {
   }
 
   async function onSubmit() {
+    if (submittingRef.current || isCreating || isProcessing) {
+      return;
+    }
+
     Keyboard.dismiss();
     setSubmitted(true);
     setServerError(null);
@@ -178,6 +193,7 @@ export default function CapturaScreen() {
       return;
     }
 
+    submittingRef.current = true;
     try {
       await cadastrarProduto(
         {
@@ -196,7 +212,9 @@ export default function CapturaScreen() {
         ? 'Salvo no SQLite local! Será sincronizado automaticamente assim que houver conexão conforme sua política de rede.'
         : 'Salvo no catálogo local e colocado na fila de sincronização + IA multimodal.';
 
-      Alert.alert('Produto Cadastrado!', offlineMsg, [{ text: 'OK', onPress: resetForm }]);
+      // Limpa imediatamente para evitar envio duplicado caso o usuário feche o Alert pelo botão Voltar do Android
+      resetForm();
+      Alert.alert('Produto Cadastrado!', offlineMsg, [{ text: 'OK' }]);
     } catch (e: unknown) {
       haptic.error();
       const msg =
@@ -204,6 +222,8 @@ export default function CapturaScreen() {
           ? e.message
           : 'Não foi possível salvar o produto. Tente novamente.';
       setServerError(msg);
+    } finally {
+      submittingRef.current = false;
     }
   }
 
@@ -309,10 +329,16 @@ export default function CapturaScreen() {
           ) : null}
 
           <AppButton
-            label={isLoading ? 'Salvando no catálogo…' : 'Salvar no Catálogo'}
+            label={
+              isCreating
+                ? 'Salvando no catálogo…'
+                : isProcessing
+                  ? 'Preparando fotos…'
+                  : 'Salvar no Catálogo'
+            }
             variant="primary"
-            loading={isLoading}
-            disabled={isProcessing}
+            loading={isCreating}
+            disabled={isProcessing || isCreating}
             onPress={onSubmit}
           />
         </ScrollView>

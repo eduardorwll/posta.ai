@@ -1,14 +1,10 @@
-import {
-  Alert02Icon,
-  CheckmarkCircle02Icon,
-  CloudIcon,
-  RefreshIcon,
-} from '@hugeicons/core-free-icons';
+import { Alert02Icon, CloudIcon, RefreshIcon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useAppTheme } from '@/constants/theme';
+import { deriveSyncBannerState } from '@/domain/syncPolicy';
 import { haptic } from '@/lib/haptics';
 import { useProductStore } from '@/store/useProductStore';
 import { MIN_TOUCH_TARGET, Radii } from '@/theme/tokens';
@@ -26,51 +22,55 @@ export function SyncStatusBar({ onOpenDiagnostics }: SyncStatusBarProps) {
   const network = useProductStore((s) => s.networkSnapshot);
   const syncNow = useProductStore((s) => s.syncNow);
 
-  const isOffline = !network.isConnected || !network.isInternetReachable;
+  const banner = deriveSyncBannerState({
+    isSyncing,
+    unsyncedCount,
+    blockedReason,
+    lastSyncError,
+    network,
+  });
 
-  // Oculta a barra quando tudo está online e sincronizado sem erros
-  if (!isSyncing && unsyncedCount === 0 && !isOffline && !lastSyncError && !network.isCaptivePortal) {
+  if (banner.kind === 'hidden') {
     return null;
   }
 
-  let bg = palette.pastelMint;
-  let fg = palette.onPastelMint;
-  let icon = CheckmarkCircle02Icon;
-  let text = 'Sincronizado com a nuvem';
+  let bg: string;
+  let fg: string;
+  let icon = CloudIcon;
+  let showRefreshIcon = false;
 
-  if (network.isCaptivePortal) {
-    bg = palette.dangerBg;
-    fg = palette.dangerText;
-    icon = Alert02Icon;
-    text = 'Wi-Fi com Portal Cativo — alterne para 4G/5G ou autentique-se';
-  } else if (lastSyncError) {
-    bg = palette.dangerBg;
-    fg = palette.dangerText;
-    icon = Alert02Icon;
-    text = `Pendência na fila (${unsyncedCount}): toque para ver detalhes`;
-  } else if (isOffline) {
-    bg = palette.warningBg;
-    fg = palette.warningText;
-    icon = CloudIcon;
-    text =
-      unsyncedCount > 0
-        ? `Modo offline • ${unsyncedCount} item(ns) salvo(s) localmente`
-        : 'Modo offline • visualizando catálogo local';
-  } else if (isSyncing) {
-    bg = palette.pastelLavender;
-    fg = palette.onPastelLavender;
-    icon = RefreshIcon;
-    text = 'Sincronizando com o Supabase…';
-  } else if (blockedReason === 'waiting_unmetered_wifi') {
-    bg = palette.pastelPeach;
-    fg = palette.onPastelPeach;
-    icon = CloudIcon;
-    text = `${unsyncedCount} envio(s) aguardando Wi-Fi (modo Híbrido/Wi-Fi)`;
-  } else if (unsyncedCount > 0) {
-    bg = palette.warningBg;
-    fg = palette.warningText;
-    icon = CloudIcon;
-    text = `${unsyncedCount} alteração(ões) pendente(s) — toque para sincronizar`;
+  switch (banner.kind) {
+    case 'captive_portal':
+    case 'sync_error':
+      bg = palette.dangerBg;
+      fg = palette.dangerText;
+      icon = Alert02Icon;
+      showRefreshIcon = banner.kind === 'sync_error';
+      break;
+    case 'syncing':
+      bg = palette.pastelLavender;
+      fg = palette.onPastelLavender;
+      icon = RefreshIcon;
+      showRefreshIcon = false;
+      break;
+    case 'offline':
+      bg = palette.warningBg;
+      fg = palette.warningText;
+      icon = CloudIcon;
+      showRefreshIcon = false;
+      break;
+    case 'waiting_wifi':
+      bg = palette.pastelPeach;
+      fg = palette.onPastelPeach;
+      icon = CloudIcon;
+      showRefreshIcon = true;
+      break;
+    case 'pending':
+      bg = palette.warningBg;
+      fg = palette.warningText;
+      icon = CloudIcon;
+      showRefreshIcon = true;
+      break;
   }
 
   return (
@@ -84,20 +84,20 @@ export function SyncStatusBar({ onOpenDiagnostics }: SyncStatusBarProps) {
         }
       }}
       accessibilityRole="button"
-      accessibilityLabel={text}
+      accessibilityLabel={banner.message}
       style={[styles.bar, { backgroundColor: bg, borderColor: palette.border }]}>
       <View style={styles.left}>
-        {isSyncing ? (
+        {banner.kind === 'syncing' ? (
           <ActivityIndicator size="small" color={fg} />
         ) : (
           <HugeiconsIcon icon={icon} size={17} color={fg} strokeWidth={2.2} />
         )}
         <Text style={[styles.text, { color: fg }]} numberOfLines={2}>
-          {text}
+          {banner.message}
         </Text>
       </View>
 
-      {!isSyncing && !isOffline ? (
+      {showRefreshIcon ? (
         <HugeiconsIcon icon={RefreshIcon} size={16} color={fg} strokeWidth={2.2} />
       ) : null}
     </Pressable>

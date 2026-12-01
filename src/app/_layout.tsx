@@ -21,6 +21,7 @@ export default function RootLayout() {
   const router = useRouter();
 
   const isInitialized = useAuthStore((state) => state.isInitialized);
+  const authPhase = useAuthStore((state) => state.authPhase);
   const session = useAuthStore((state) => state.session);
   const initAuth = useAuthStore((state) => state.initAuth);
   const handleDeepLink = useAuthStore((state) => state.handleDeepLink);
@@ -63,7 +64,8 @@ export default function RootLayout() {
   }, [linkingUrl, handleDeepLink]);
 
   useEffect(() => {
-    if (!isInitialized) return;
+    // Aguarda inicialização e nunca redireciona no meio da purga de `signing_out`
+    if (!isInitialized || authPhase === 'signing_out') return;
 
     SplashScreen.hideAsync().catch(() => {});
 
@@ -74,7 +76,7 @@ export default function RootLayout() {
     } else if (session && inAuthGroup) {
       router.replace('/(tabs)/captura' as never);
     }
-  }, [isInitialized, session, segments, router]);
+  }, [isInitialized, authPhase, session, segments, router]);
 
   const baseTheme = isDark ? DarkTheme : DefaultTheme;
   const navigationTheme = {

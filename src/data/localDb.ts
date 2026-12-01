@@ -312,10 +312,16 @@ export class LocalDatabase {
 
   async enqueueOutbox(item: OutboxRecord): Promise<void> {
     await this.init();
-    // Deduplica atualizações consecutivas no mesmo produto antes de sincronizar
+    // Deduplica atualizações e pedidos de IA consecutivos no mesmo produto antes de sincronizar
     if (item.operation === 'update') {
       await this.driver.run(
         `DELETE FROM sync_outbox WHERE user_id = ? AND produto_id = ? AND operation = 'update'`,
+        [item.user_id, item.produto_id]
+      );
+    }
+    if (item.operation === 'enrich_ai') {
+      await this.driver.run(
+        `DELETE FROM sync_outbox WHERE user_id = ? AND produto_id = ? AND operation = 'enrich_ai'`,
         [item.user_id, item.produto_id]
       );
     }

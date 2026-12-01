@@ -6,7 +6,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -39,13 +39,17 @@ import {
   type Produto,
 } from '@/types/product';
 
+type DetailAction = 'idle' | 'saving' | 'approving' | 'enriching' | 'deleting';
+
 export default function ProdutoDetalheScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id?: string | string[] }>();
+  const id = Array.isArray(params.id) ? params.id[0] : params.id;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { palette } = useAppTheme();
 
   const userId = useAuthStore((s) => s.user?.id);
+  const isAuthInitialized = useAuthStore((s) => s.isInitialized);
   const produtos = useProductStore((s) => s.produtos);
   const atualizarProduto = useProductStore((s) => s.atualizarProduto);
   const aprovarProduto = useProductStore((s) => s.aprovarProduto);
@@ -53,10 +57,13 @@ export default function ProdutoDetalheScreen() {
   const enriquecerProduto = useProductStore((s) => s.enriquecerProduto);
   const syncNow = useProductStore((s) => s.syncNow);
 
-  const storeProduto = produtos.find((p) => p.id === id);
-  const [localProduto, setLocalProduto] = useState<Produto | null>(storeProduto || null);
-  const [isLoadingDirect, setIsLoadingDirect] = useState(!storeProduto);
+  const storeProduto = id ? produtos.find((p) => p.id === id) : undefined;
+  const [directLookup, setDirectLookup] = useState<{
+    id: string;
+    produto: Produto | null;
+  } | null>(null);
 
+  const [hydratedId, setHydratedId] = useState<string | null>(storeProduto?.id ?? null);
   const [nome, setNome] = useState(storeProduto?.nome || '');
   const [preco, setPreco] = useState(
     storeProduto?.preco_usuario ? String(storeProduto.preco_usuario) : ''
@@ -71,42 +78,66 @@ export default function ProdutoDetalheScreen() {
   const [descricaoCurta, setDescricaoCurta] = useState(storeProduto?.descricao_curta || '');
   const [descricaoLonga, setDescricaoLonga] = useState(storeProduto?.descricao_longa || '');
 
-  const [isSaving, setIsSaving] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [activeAction, setActiveAction] = useState<DetailAction>('idle');
+  const activeActionRef = useRef<DetailAction>('idle');
   const [submitted, setSubmitted] = useState(false);
+
+  const setAction = useCallback((next: DetailAction) => {
+    activeActionRef.current = next;
+    setActiveAction(next);
+  }, []);
 
   // Carrega do SQLite local caso aberto diretamente via deep link / reload
   useEffect(() => {
     let active = true;
-    if (!storeProduto && id && userId) {
-      getCatalogSyncService()
-        .then((svc) => svc.getProduct(userId, id))
-        .then((prod) => {
-          if (!active) return;
-          setLocalProduto(prod);
-          setIsLoadingDirect(false);
-          if (prod) {
-            setNome(prod.nome || '');
-            setPreco(prod.preco_usuario ? String(prod.preco_usuario) : '');
-            setCondicao(prod.condicao);
-            setCategoria(prod.categoria);
-            setObservacoes(prod.observacoes_usuario || '');
-            setDescricaoCurta(prod.descricao_curta || '');
-            setDescricaoLonga(prod.descricao_longa || '');
-          }
-        })
-        .catch(() => {
-          if (active) setIsLoadingDirect(false);
-        });
+    if (!id || storeProduto || !isAuthInitialized || !userId) {
+      return;
     }
+
+    getCatalogSyncService()
+      .then((svc) => svc.getProduct(userId, id))
+      .then((prod) => {
+        if (!active) return;
+        setDirectLookup({ id, produto: prod });
+      })
+      .catch(() => {
+        if (active) setDirectLookup({ id, produto: null });
+      });
+
     return () => {
       active = false;
     };
-  }, [id, storeProduto, userId]);
+  }, [id, storeProduto, isAuthInitialized, userId]);
 
-  const produtoAtual = storeProduto || localProduto;
-  const isFetchingDirect = !storeProduto && isLoadingDirect;
-  const isProcessandoIa = produtoAtual?.status === 'processando_ia';
+  const directProduto = directLookup && directLookup.id === id ? directLookup.produto : null;
+  const produtoAtual = storeProduto ?? directProduto;
+
+  // Hidrata os campos do formulário quando o produto alvo carrega ou quando `id` muda sem desmontar
+  if (produtoAtual && hydratedId !== produtoAtual.id) {
+    setHydratedId(produtoAtual.id);
+    setNome(produtoAtual.nome || '');
+    setPreco(produtoAtual.preco_usuario ? String(produtoAtual.preco_usuario) : '');
+    setCondicao(produtoAtual.condicao);
+    setCategoria(produtoAtual.categoria);
+    setObservacoes(produtoAtual.observacoes_usuario || '');
+    setDescricaoCurta(produtoAtual.descricao_curta || '');
+    setDescricaoLonga(produtoAtual.descricao_longa || '');
+    setSubmitted(false);
+  }
+
+  const isDirectLookupResolved = directLookup !== null && directLookup.id === id;
+  const isFetchingDirect =
+    Boolean(id) &&
+    !storeProduto &&
+    (!isAuthInitialized || (Boolean(userId) && !isDirectLookupResolved));
+
+  const isProcessandoIa =
+    activeAction === 'enriching' || produtoAtual?.status === 'processando_ia';
+  const isSaving = activeAction === 'saving';
+  const isApproving = activeAction === 'approving';
+  const isDeleting = activeAction === 'deleting';
+  const isBusy = activeAction !== 'idle' || isProcessandoIa;
+
   const precoValor = parsePrice(preco);
   const validation = validateProductInput({
     nome,
@@ -117,27 +148,47 @@ export default function ProdutoDetalheScreen() {
   });
 
   const handleAcionarIa = useCallback(async () => {
-    if (!id || isProcessandoIa) return;
-    haptic.medium();
-    try {
-      await enriquecerProduto(id);
-      const atualizado = useProductStore.getState().produtos.find((p) => p.id === id);
-      if (atualizado) {
-        if (atualizado.nome) setNome(atualizado.nome);
-        if (atualizado.descricao_curta) setDescricaoCurta(atualizado.descricao_curta);
-        if (atualizado.descricao_longa) setDescricaoLonga(atualizado.descricao_longa);
-      }
-      haptic.success();
-    } catch {
-      haptic.error();
-      Alert.alert(
-        'IA em Fila',
-        'Não foi possível concluir agora. O pedido permanece na fila e rodará ao restabelecer a conexão.'
-      );
+    if (!id || activeActionRef.current !== 'idle' || produtoAtual?.status === 'processando_ia') {
+      return;
     }
-  }, [id, isProcessandoIa, enriquecerProduto]);
+    haptic.medium();
+    setAction('enriching');
+    try {
+      const outcome = await enriquecerProduto(id);
+
+      if (outcome.status === 'completed') {
+        const atualizado = useProductStore.getState().produtos.find((p) => p.id === id);
+        if (atualizado) {
+          if (atualizado.nome) setNome(atualizado.nome);
+          if (atualizado.descricao_curta) setDescricaoCurta(atualizado.descricao_curta);
+          if (atualizado.descricao_longa) setDescricaoLonga(atualizado.descricao_longa);
+        }
+        haptic.success();
+      } else if (outcome.status === 'blocked') {
+        haptic.warning();
+        Alert.alert('Ação indisponível', outcome.message || 'IA indisponível para este item.');
+      } else if (outcome.status === 'queued') {
+        haptic.light();
+        Alert.alert(
+          'IA na Fila',
+          outcome.message ||
+            'O pedido permanece na fila e será processado assim que a conexão e as fotos estiverem prontas.'
+        );
+      } else {
+        haptic.error();
+        Alert.alert(
+          'Não foi possível gerar agora',
+          outcome.message ||
+            'O pedido permanece na fila e rodará ao restabelecer a conexão.'
+        );
+      }
+    } finally {
+      setAction('idle');
+    }
+  }, [id, produtoAtual?.status, enriquecerProduto, setAction]);
 
   const handleSalvar = async () => {
+    if (activeActionRef.current !== 'idle' || isProcessandoIa) return;
     setSubmitted(true);
     if (!id || !produtoAtual) return;
     if (!validation.valid) {
@@ -145,7 +196,7 @@ export default function ProdutoDetalheScreen() {
       return;
     }
 
-    setIsSaving(true);
+    setAction('saving');
     try {
       await atualizarProduto(id, {
         nome: nome.trim(),
@@ -157,18 +208,24 @@ export default function ProdutoDetalheScreen() {
         descricao_longa: descricaoLonga.trim() || undefined,
       });
       haptic.success();
-      Alert.alert('Alterações Salvas', 'Produto atualizado localmente e sincronizado conforme sua rede.');
+      Alert.alert(
+        'Alterações Salvas',
+        'Produto atualizado localmente e sincronizado conforme sua rede.'
+      );
     } catch (err: unknown) {
       haptic.error();
-      Alert.alert('Erro ao salvar', err instanceof Error ? err.message : 'Falha ao salvar alterações.');
+      Alert.alert(
+        'Erro ao salvar',
+        err instanceof Error ? err.message : 'Falha ao salvar alterações.'
+      );
     } finally {
-      setIsSaving(false);
+      setAction('idle');
     }
   };
 
   const handleAprovar = async () => {
-    if (!id) return;
-    setIsSaving(true);
+    if (!id || activeActionRef.current !== 'idle' || isProcessandoIa) return;
+    setAction('approving');
     try {
       await aprovarProduto(id);
       haptic.success();
@@ -177,12 +234,12 @@ export default function ProdutoDetalheScreen() {
       haptic.error();
       Alert.alert('Erro', err instanceof Error ? err.message : 'Não foi possível aprovar.');
     } finally {
-      setIsSaving(false);
+      setAction('idle');
     }
   };
 
   const handleExcluir = () => {
-    if (!id || !produtoAtual) return;
+    if (!id || !produtoAtual || activeActionRef.current !== 'idle' || isProcessandoIa) return;
     haptic.warning();
 
     Alert.alert(
@@ -194,15 +251,19 @@ export default function ProdutoDetalheScreen() {
           text: 'Excluir',
           style: 'destructive',
           onPress: async () => {
-            setIsDeleting(true);
+            if (activeActionRef.current !== 'idle') return;
+            setAction('deleting');
             try {
               await removerProduto(id, produtoAtual.fotos);
               haptic.success();
               router.back();
             } catch (err: unknown) {
               haptic.error();
-              Alert.alert('Erro ao excluir', err instanceof Error ? err.message : 'Falha ao excluir.');
-              setIsDeleting(false);
+              Alert.alert(
+                'Erro ao excluir',
+                err instanceof Error ? err.message : 'Falha ao excluir.'
+              );
+              setAction('idle');
             }
           },
         },
@@ -224,7 +285,12 @@ export default function ProdutoDetalheScreen() {
   if (!produtoAtual) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
-        <HugeiconsIcon icon={ShoppingBag01Icon} size={52} color={palette.textMuted} strokeWidth={1.6} />
+        <HugeiconsIcon
+          icon={ShoppingBag01Icon}
+          size={52}
+          color={palette.textMuted}
+          strokeWidth={1.6}
+        />
         <Text style={[styles.notFoundTitle, { color: palette.text }]}>Produto não encontrado</Text>
         <AppButton
           label="Voltar ao Catálogo"
@@ -238,6 +304,7 @@ export default function ProdutoDetalheScreen() {
 
   const jaTemIa = Boolean(produtoAtual.descricao_curta || produtoAtual.descricao_longa);
   const podeAprovar = produtoAtual.status === 'aguardando_aprovacao';
+  const isPublished = produtoAtual.status === 'publicado';
 
   return (
     <KeyboardAvoidingView
@@ -272,11 +339,19 @@ export default function ProdutoDetalheScreen() {
 
         <Pressable
           onPress={handleExcluir}
-          disabled={isDeleting}
+          disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel="Excluir produto"
-          style={[styles.headerBtn, { backgroundColor: palette.dangerBg }]}>
-          <HugeiconsIcon icon={Delete02Icon} size={20} color={palette.dangerText} strokeWidth={2.2} />
+          style={[
+            styles.headerBtn,
+            { backgroundColor: palette.dangerBg, opacity: isBusy ? 0.5 : 1 },
+          ]}>
+          <HugeiconsIcon
+            icon={Delete02Icon}
+            size={20}
+            color={palette.dangerText}
+            strokeWidth={2.2}
+          />
         </Pressable>
       </View>
 
@@ -293,8 +368,9 @@ export default function ProdutoDetalheScreen() {
           <AiEnrichmentCard
             isProcessing={isProcessandoIa}
             alreadyEnriched={jaTemIa}
+            isPublished={isPublished}
             pendingMediaCount={produtoAtual.pending_media_count ?? 0}
-            disabled={isSaving || isDeleting}
+            disabled={isBusy}
             onTriggerAi={handleAcionarIa}
             onForceUploadPhotos={() => {
               void syncNow({ manualTrigger: true, forceCellular: true });
@@ -369,9 +445,10 @@ export default function ProdutoDetalheScreen() {
           <View style={styles.actions}>
             {podeAprovar ? (
               <AppButton
-                label="Aprovar para Publicação"
+                label={isApproving ? 'Aprovando Anúncio…' : 'Aprovar para Publicação'}
                 variant="peach"
-                disabled={isSaving || isProcessandoIa || isDeleting}
+                loading={isApproving}
+                disabled={isBusy}
                 icon={
                   <HugeiconsIcon
                     icon={CheckmarkCircle02Icon}
@@ -388,7 +465,7 @@ export default function ProdutoDetalheScreen() {
               label={isSaving ? 'Salvando Alterações…' : 'Salvar Alterações'}
               variant="primary"
               loading={isSaving}
-              disabled={isProcessandoIa || isDeleting}
+              disabled={isBusy}
               icon={
                 <HugeiconsIcon
                   icon={CheckmarkCircle02Icon}
@@ -404,7 +481,7 @@ export default function ProdutoDetalheScreen() {
               label={isDeleting ? 'Excluindo Produto…' : 'Excluir Este Anúncio'}
               variant="danger"
               loading={isDeleting}
-              disabled={isSaving}
+              disabled={isBusy}
               icon={
                 <HugeiconsIcon
                   icon={Delete02Icon}
@@ -430,11 +507,12 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
-    gap: 14,
+    padding: 28,
+    gap: 16,
   },
   centeredText: {
     fontSize: 14,
+    fontWeight: '600',
     includeFontPadding: false,
   },
   notFoundTitle: {
@@ -443,51 +521,55 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   header: {
-    paddingBottom: 10,
-    paddingHorizontal: Spacing.three,
-    borderBottomWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingHorizontal: Spacing.three,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    gap: 12,
   },
   headerBtn: {
     width: MIN_TOUCH_TARGET,
     height: MIN_TOUCH_TARGET,
-    borderRadius: MIN_TOUCH_TARGET / 2,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerCenter: {
+    flex: 1,
     alignItems: 'center',
     gap: 2,
   },
   headerTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '800',
     includeFontPadding: false,
   },
   headerSub: {
-    fontSize: 11,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
     includeFontPadding: false,
   },
   scroll: {
-    maxWidth: MaxContentWidth,
-    width: '100%',
-    alignSelf: 'center',
+    gap: Spacing.three,
   },
   body: {
+    width: '100%',
+    maxWidth: MaxContentWidth,
+    alignSelf: 'center',
     paddingHorizontal: Spacing.three,
     gap: Spacing.three,
   },
   formCard: {
+    padding: 16,
     gap: 16,
   },
   group: {
     gap: 8,
   },
   label: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     includeFontPadding: false,
   },

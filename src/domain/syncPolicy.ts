@@ -1,4 +1,4 @@
-import type { NetworkPolicy } from '@/types/product';
+import type { NetworkPolicy, ProductStatus } from '@/types/product';
 
 export type NetworkTransport = 'wifi' | 'cellular' | 'other' | 'none';
 
@@ -102,12 +102,25 @@ export function canSyncMedia(
 
 /**
  * Invariante crítica: nunca dispara IA multimodal enquanto houver fotos locais
- * pendentes de upload (evita alucinação sem imagem e queima da quota global 5/min).
+ * pendentes de upload ou se o item já estiver publicado (evita alucinação e queima de cota).
  */
 export function canTriggerAiEnrichment(
-  produto: { fotos: string[]; pending_media_count?: number },
+  produto: { fotos: string[]; pending_media_count?: number; status?: ProductStatus },
   net: NetworkSnapshot
-): { allowed: boolean; reason: 'allowed' | 'offline' | 'captive_portal' | 'media_pending' | 'no_photos' } {
+): {
+  allowed: boolean;
+  reason:
+    | 'allowed'
+    | 'offline'
+    | 'captive_portal'
+    | 'media_pending'
+    | 'no_photos'
+    | 'already_published';
+} {
+  if (produto.status === 'publicado') {
+    return { allowed: false, reason: 'already_published' };
+  }
+
   const blocked = hasUsableInternet(net);
   if (blocked) {
     return {
@@ -126,6 +139,87 @@ export function canTriggerAiEnrichment(
   }
 
   return { allowed: true, reason: 'allowed' };
+}
+
+export type SyncBannerState =
+  | { kind: 'hidden' }
+  | { kind: 'captive_portal'; message: string }
+  | { kind: 'syncing'; message: string }
+  | { kind: 'offline'; unsyncedCount: number; message: string }
+  | { kind: 'sync_error'; unsyncedCount: number; message: string }
+  | { kind: 'waiting_wifi'; unsyncedCount: number; message: string }
+  | { kind: 'pending'; unsyncedCount: number; message: string };
+
+export interface SyncBannerInput {
+  isSyncing: boolean;
+  unsyncedCount: number;
+  blockedReason: string | null;
+  lastSyncError: string | null;
+  network: NetworkSnapshot;
+}
+
+/**
+ * Deriva um único estado discriminado para a barra de sincronização (`SyncStatusBar`),
+ * eliminando prioridades implícitas entre 6 variáveis independentes.
+ */
+export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
+  const { isSyncing, unsyncedCount, blockedReason, lastSyncError, network } = input;
+  const isOffline =
+    !network.isConnected || !network.isInternetReachable || network.transport === 'none';
+
+  if (network.isCaptivePortal) {
+    return {
+      kind: 'captive_portal',
+      message: 'Wi-Fi com Portal Cativo — alterne para 4G/5G ou autentique-se',
+    };
+  }
+
+  if (isSyncing) {
+    return {
+      kind: 'syncing',
+      message: 'Sincronizando com o Supabase…',
+    };
+  }
+
+  if (isOffline) {
+    return {
+      kind: 'offline',
+      unsyncedCount,
+      message:
+        unsyncedCount > 0
+          ? `Modo offline • ${unsyncedCount} item(ns) salvo(s) localmente`
+          : 'Modo offline • visualizando catálogo local',
+    };
+  }
+
+  if (lastSyncError) {
+    return {
+      kind: 'sync_error',
+      unsyncedCount,
+      message:
+        unsyncedCount > 0
+          ? `Pendência na fila (${unsyncedCount}): toque para ver detalhes`
+          : 'Falha ao atualizar catálogo da nuvem — toque para tentar novamente',
+    };
+  }
+
+  if (blockedReason === 'waiting_unmetered_wifi' && unsyncedCount > 0) {
+    return {
+      kind: 'waiting_wifi',
+      unsyncedCount,
+      message: `${unsyncedCount} envio(s) aguardando Wi-Fi (modo Híbrido/Wi-Fi)`,
+    };
+  }
+
+  if (unsyncedCount > 0) {
+    return {
+      kind: 'pending',
+      unsyncedCount,
+      message: `${unsyncedCount} alteração(ões) pendente(s) — toque para sincronizar`,
+    };
+  }
+
+  return { kind: 'hidden' };
 }
 
 export const MAX_SYNC_ATTEMPTS = 6;

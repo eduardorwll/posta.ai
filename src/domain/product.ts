@@ -11,6 +11,39 @@ import {
 export const MAX_PRODUCT_PHOTOS = 5;
 export const MIN_PRODUCT_NAME_LENGTH = 3;
 
+/**
+ * Tabela explícita de transições locais permitidas para o ciclo comercial (`ProductStatus`).
+ * Governa apenas mutações originadas no app; o Delta Pull do servidor permanece autoritativo.
+ */
+const ALLOWED_LOCAL_STATUS_TRANSITIONS: Record<ProductStatus, readonly ProductStatus[]> = {
+  pendente: ['pendente', 'processando_ia', 'aguardando_aprovacao', 'pronto', 'erro'],
+  processando_ia: ['pendente', 'processando_ia', 'aguardando_aprovacao', 'pronto', 'erro'],
+  aguardando_aprovacao: ['aguardando_aprovacao', 'processando_ia', 'pronto', 'erro'],
+  pronto: ['pronto', 'processando_ia', 'aguardando_aprovacao', 'publicado', 'erro'],
+  publicado: ['publicado', 'pronto'],
+  erro: ['erro', 'pendente', 'processando_ia', 'aguardando_aprovacao', 'pronto'],
+};
+
+export function canTransitionProductStatus(from: ProductStatus, to: ProductStatus): boolean {
+  return ALLOWED_LOCAL_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+/**
+ * Valida elegibilidade de negócio para disparar/enfileirar enriquecimento de IA no produto.
+ * Complementa `canTriggerAiEnrichment` (que checa rede e fotos enviadas no momento da execução).
+ */
+export function canTriggerProductAi(produto: {
+  status: ProductStatus;
+}): { allowed: boolean; reason: 'allowed' | 'already_processing' | 'already_published' } {
+  if (produto.status === 'processando_ia') {
+    return { allowed: false, reason: 'already_processing' };
+  }
+  if (produto.status === 'publicado') {
+    return { allowed: false, reason: 'already_published' };
+  }
+  return { allowed: true, reason: 'allowed' };
+}
+
 const brlFormatter = new Intl.NumberFormat('pt-BR', {
   style: 'currency',
   currency: 'BRL',
