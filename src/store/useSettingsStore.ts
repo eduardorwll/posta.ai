@@ -1,7 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+import { createSafeAsyncStorage } from '@/lib/secureAuthStorage';
 import type { AiVoiceTone, NetworkPolicy } from '@/types/product';
 
 export interface SettingsState {
@@ -31,7 +31,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'posta_ai_settings_v2',
-      storage: createJSONStorage(() => AsyncStorage),
+      storage: createJSONStorage(() => createSafeAsyncStorage()),
     }
   )
 );

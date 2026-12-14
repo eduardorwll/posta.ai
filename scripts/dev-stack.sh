@@ -143,8 +143,13 @@ else
 fi
 
 cd "$ROOT_DIR"
-PACKAGER_HOST="$(tailscale ip -4 2>/dev/null || echo 100.110.221.21)"
-export REACT_NATIVE_PACKAGER_HOSTNAME="$PACKAGER_HOST"
+PACKAGER_HOST="${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}"
+if [[ -n "$PACKAGER_HOST" ]]; then
+  export REACT_NATIVE_PACKAGER_HOSTNAME="$PACKAGER_HOST"
+  echo "[dev-stack] Iniciando Expo Metro (hostname: $PACKAGER_HOST)..."
+else
+  echo "[dev-stack] Iniciando Expo Metro (detecção automática de rede)..."
+fi
 
 EXPO_BIN="$ROOT_DIR/node_modules/.bin/expo"
 EXPO_ARGS=(start)
@@ -152,7 +157,6 @@ if [[ "$CLEAN_METRO" == true ]]; then
   EXPO_ARGS+=(-c)
 fi
 
-echo "[dev-stack] Iniciando Expo Metro (hostname: $PACKAGER_HOST)..."
 if [[ "$SHOW_LOGS" == true || "$STOP_ON_EXIT" == true ]]; then
   "$EXPO_BIN" "${EXPO_ARGS[@]}"
 else

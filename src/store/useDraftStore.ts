@@ -1,8 +1,8 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { MAX_PRODUCT_PHOTOS } from '@/domain/product';
+import { createSafeAsyncStorage } from '@/lib/secureAuthStorage';
 import type { DraftPhoto, ProductCategory, ProductCondition } from '@/types/product';
 
 const DRAFT_STORAGE_KEY = 'posta_ai_product_draft';
@@ -60,7 +60,7 @@ export const useDraftStore = create<DraftState>()(
     }),
     {
       name: DRAFT_STORAGE_KEY,
-      storage: createJSONStorage(() => AsyncStorage),
+      storage: createJSONStorage(() => createSafeAsyncStorage()),
     }
   )
 );

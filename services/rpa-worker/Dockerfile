@@ -11,19 +11,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install --omit=dev && npx patchright install chromium
-
-COPY src ./src
-
-# Diretório isolado de perfis persistentes (1 pasta por user_id/canal) com permissão estrita
-RUN mkdir -p /data/profiles && chmod 700 /data/profiles
-
 ENV DISPLAY=:99 \
     PROFILES_DIR=/data/profiles \
     WORKER_HOST=0.0.0.0 \
     WORKER_PORT=3333 \
-    NOVNC_PORT=6080
+    NOVNC_PORT=6080 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts \
+    && npx patchright install chromium \
+    && chown -R pwuser:pwuser /ms-playwright
+
+COPY src ./src
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /data/profiles \
+    && chown -R pwuser:pwuser /app /data/profiles \
+    && chmod 700 /data/profiles
 
 # Apenas a porta 3333 é exposta; a porta 6080 (noVNC) permanece estritamente interna e protegida pelo proxy autenticado do worker
 EXPOSE 3333
@@ -31,4 +36,4 @@ EXPOSE 3333
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:3333/health || exit 1
 
-CMD ["sh", "-c", "Xvfb :99 -screen 0 430x900x24 -nolisten tcp & sleep 1 && x11vnc -display :99 -localhost -nopw -forever -rfbport 5900 >/dev/null 2>&1 & websockify --web=/usr/share/novnc/ 127.0.0.1:6080 127.0.0.1:5900 >/dev/null 2>&1 & exec node --experimental-strip-types src/worker.ts"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

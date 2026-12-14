@@ -75,7 +75,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const rawSecret = Deno.env.get('SEND_EMAIL_HOOK_SECRET') ?? '';
   const resendApiKey = (Deno.env.get('RESEND_API_KEY') ?? '').trim();
-  const fromEmail = (Deno.env.get('RESEND_FROM_EMAIL') ?? '').trim() || DEFAULT_FROM_EMAIL;
+  const configuredFromEmail = (Deno.env.get('RESEND_FROM_EMAIL') ?? '').trim();
+  if (!configuredFromEmail) {
+    console.warn('[send-email] RESEND_FROM_EMAIL não definido; usando remetente sandbox padrão.');
+  }
+  const fromEmail = configuredFromEmail || DEFAULT_FROM_EMAIL;
 
   if (!rawSecret.trim() || !resendApiKey) {
     console.error('[send-email] Missing SEND_EMAIL_HOOK_SECRET or RESEND_API_KEY');
