@@ -99,7 +99,7 @@ export default function ProdutosScreen() {
           renderItem={renderItem}
           ListHeaderComponent={
             <View style={styles.headerBlock}>
-              <AppHeader subtitle="Catálogo offline-first sincronizado com o Supabase" />
+              <AppHeader />
 
               <SyncStatusBar onOpenDiagnostics={() => setIsQueueOpen(true)} />
 
@@ -119,7 +119,7 @@ export default function ProdutosScreen() {
                     <TextInput
                       value={searchQuery}
                       onChangeText={setSearchQuery}
-                      placeholder="Buscar por título, categoria ou detalhe…"
+                      placeholder="Buscar produto..."
                       placeholderTextColor={palette.textMuted}
                       style={[styles.searchInput, { color: palette.text }]}
                       returnKeyType="search"

@@ -36,13 +36,15 @@ Hub mobile C2C **offline-first** para vendedores pessoa física e brechós catal
 
 1. Aplique as migrações versionadas em `supabase/migrations/`:
    ```bash
-   supabase db push
+   bunx supabase db push --remote
    ```
-2. Faça o deploy da Edge Function atualizada:
+2. Faça o deploy das Edge Functions (`enriquecer-produto` + Auth Hook `send-email` via Resend):
    ```bash
-   supabase secrets set GEMINI_API_KEY=sua-chave-do-google-ai-studio
-   supabase functions deploy enriquecer-produto
+   bunx supabase secrets set GEMINI_API_KEY=sua-chave-do-google-ai-studio RESEND_API_KEY=re_sua_chave
+   bunx supabase functions deploy enriquecer-produto --use-api
+   bunx supabase functions deploy send-email --no-verify-jwt --use-api
    ```
+   *(No Dashboard: **Authentication → Auth Hooks → Send Email → HTTPS**, aponte para `https://<project-ref>.supabase.co/functions/v1/send-email`, gere o segredo e salve com `bunx supabase secrets set SEND_EMAIL_HOOK_SECRET=v1,whsec_...`.)*
 3. *(Opcional)* Execute `supabase/verify_isolation.sql` no SQL Editor para validar os 9 testes adversariais de RLS, tombstones e `sync_rev`.
 4. Crie `.env` a partir de `.env.example`:
    ```env
@@ -56,10 +58,11 @@ Hub mobile C2C **offline-first** para vendedores pessoa física e brechós catal
 
 ```bash
 bun install
-bun test            # 35 testes (domínio, SQLite WAL real, sync híbrido, WCAG, RPA tokens)
+bun test            # 65 testes (domínio, SQLite WAL real, sync híbrido, WCAG, RPA tokens/canais, SM1-SM5 + OTP + Auth Hook)
 bun run typecheck   # tsc --noEmit (0 erros)
 bun run lint        # expo lint (0 erros, 0 warnings)
 bun start           # Expo Metro vinculado ao IP Tailscale
+bun run dev:all     # Sobe backend RPA (Docker + Tailscale) e Expo Metro em paralelo (use dev:all:clean para -c)
 ```
 
 ### Testes E2E & Simulação de Rede no Android pelo PC

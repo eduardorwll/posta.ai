@@ -65,4 +65,23 @@ describe('EphemeralSessionStore (Coleta Dinâmica de Sessão RPA)', () => {
     // Ticket mais antigo foi descartado
     expect(store.consume(t1.token, 'user-1', 1_004).valid).toBe(false);
   });
+
+  it('revokeAllForUserChannel revoga tickets e grants apenas do par (userId, canal) alvo', () => {
+    const store = new EphemeralSessionStore(300_000, 600_000, 8);
+    const pendingTarget = store.issue('user-1', 'enjoei', 1_000);
+    const exchangedTarget = store.issue('user-1', 'enjoei', 1_000);
+    const otherChannel = store.issue('user-1', 'facebook_marketplace', 1_000);
+    const otherUser = store.issue('user-2', 'enjoei', 1_000);
+
+    const grant = store.exchangeForVncGrant(exchangedTarget.token, 'user-1', 1_100);
+    expect(grant.valid).toBe(true);
+    if (!grant.valid) return;
+
+    const revoked = store.revokeAllForUserChannel('user-1', 'enjoei');
+    expect(revoked).toEqual({ tickets: 1, grants: 1 });
+    expect(store.consume(pendingTarget.token, 'user-1', 1_200).valid).toBe(false);
+    expect(store.validateVncGrant(grant.grant.sessionId, 1_200)).toBeNull();
+    expect(store.consume(otherChannel.token, 'user-1', 1_200).valid).toBe(true);
+    expect(store.consume(otherUser.token, 'user-2', 1_200).valid).toBe(true);
+  });
 });

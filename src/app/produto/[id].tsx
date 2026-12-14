@@ -24,7 +24,7 @@ import { AiEnrichmentCard } from '@/components/AiEnrichmentCard';
 import { ChipSelector } from '@/components/ChipSelector';
 import { MarketPriceGauge } from '@/components/MarketPriceGauge';
 import { PhotoCarousel } from '@/components/PhotoCarousel';
-import { AppButton, AppInput, Surface } from '@/components/ui/primitives';
+import { AppButton, AppInput, ErrorBanner, Surface } from '@/components/ui/primitives';
 import { MaxContentWidth, MIN_TOUCH_TARGET, Spacing, useAppTheme } from '@/constants/theme';
 import { getCatalogSyncService } from '@/data/catalogService';
 import { parsePrice, validateProductInput } from '@/domain/product';
@@ -81,6 +81,7 @@ export default function ProdutoDetalheScreen() {
   const [activeAction, setActiveAction] = useState<DetailAction>('idle');
   const activeActionRef = useRef<DetailAction>('idle');
   const [submitted, setSubmitted] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
 
   const setAction = useCallback((next: DetailAction) => {
     activeActionRef.current = next;
@@ -123,6 +124,7 @@ export default function ProdutoDetalheScreen() {
     setDescricaoCurta(produtoAtual.descricao_curta || '');
     setDescricaoLonga(produtoAtual.descricao_longa || '');
     setSubmitted(false);
+    setAiFeedback(null);
   }
 
   const isDirectLookupResolved = directLookup !== null && directLookup.id === id;
@@ -153,6 +155,7 @@ export default function ProdutoDetalheScreen() {
       return;
     }
     haptic.medium();
+    setAiFeedback(null);
     setAction('enriching');
     try {
       const outcome = await enriquecerProduto(id);
@@ -167,20 +170,18 @@ export default function ProdutoDetalheScreen() {
         haptic.success();
       } else if (outcome.status === 'blocked') {
         haptic.warning();
-        Alert.alert('Ação indisponível', outcome.message || 'IA indisponível para este item.');
+        setAiFeedback(outcome.message || 'IA indisponível para este item.');
       } else if (outcome.status === 'queued') {
         haptic.light();
-        Alert.alert(
-          'IA na Fila',
+        setAiFeedback(
           outcome.message ||
             'O pedido permanece na fila e será processado assim que a conexão e as fotos estiverem prontas.'
         );
       } else {
         haptic.error();
-        Alert.alert(
-          'Não foi possível gerar agora',
+        setAiFeedback(
           outcome.message ||
-            'O pedido permanece na fila e rodará ao restabelecer a conexão.'
+            'Não foi possível gerar agora. O pedido permanece na fila e rodará ao restabelecer a conexão.'
         );
       }
     } finally {
@@ -377,6 +378,8 @@ export default function ProdutoDetalheScreen() {
               void syncNow({ manualTrigger: true, forceCellular: true });
             }}
           />
+
+          {aiFeedback ? <ErrorBanner message={aiFeedback} /> : null}
 
           <MarketPriceGauge
             precoUsuario={precoValor}

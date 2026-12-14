@@ -1,6 +1,9 @@
 # Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
 
 docs/*
+!docs/adr/
+!docs/api-contracts.md
+!docs/onboarding.md
 
 # dependencies
 node_modules/
@@ -61,5 +64,10 @@ supabase/.temp/
 supabase/.branches/
 supabase/.env
 .supabase/
+
+# RPA worker local profiles, dependencies and Deno lockfile
+services/rpa-worker/profiles/
+services/rpa-worker/node_modules/
+deno.lock
 
 

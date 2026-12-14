@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 
 import { haptic } from '@/lib/haptics';
 
@@ -27,11 +27,12 @@ export function SwipeableTabScreen({ children, currentTab, style }: SwipeableTab
       ? `/(tabs)/${TAB_ORDER[currentIndex + 1]}`
       : null;
 
-  const panGesture = Gesture.Pan()
-    .runOnJS(true)
-    .activeOffsetX([-30, 30])
-    .failOffsetY([-18, 18])
-    .onEnd((event) => {
+  const panGesture = usePanGesture({
+    runOnJS: true,
+    activeOffsetX: [-30, 30],
+    failOffsetY: [-18, 18],
+    onDeactivate: (event) => {
+      if (event.canceled) return;
       const distanceThreshold = 45;
       const velocityThreshold = 250;
 
@@ -48,7 +49,8 @@ export function SwipeableTabScreen({ children, currentTab, style }: SwipeableTab
         haptic.selection();
         router.navigate(previousTab as never);
       }
-    });
+    },
+  });
 
   return (
     <GestureDetector gesture={panGesture}>

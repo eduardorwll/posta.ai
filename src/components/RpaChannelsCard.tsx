@@ -1,12 +1,14 @@
 import { RefreshIcon, ShoppingBag01Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Badge, ErrorBanner, Surface } from '@/components/ui/primitives';
 import { MIN_TOUCH_TARGET, Radii, useAppTheme } from '@/constants/theme';
 import {
+  cancelDynamicChannelSession,
   fetchChannelsAndWorkerStatus,
   requestDynamicChannelSession,
   type WorkerStatusInfo,
@@ -40,8 +42,11 @@ export function RpaChannelsCard() {
     createDefaultChannelSessions
   );
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [connectingChannel, setConnectingChannel] = useState<CanalVenda | null>(null);
+  const [cancellingChannel, setCancellingChannel] = useState<CanalVenda | null>(null);
+  const connectSeqRef = useRef(0);
 
   const refreshStatus = useCallback(async () => {
     setRefreshing(true);
@@ -73,48 +78,81 @@ export function RpaChannelsCard() {
   }, [refreshStatus]);
 
   const handleConnectChannel = async (canal: CanalVenda) => {
-    if (connectingChannel !== null) return;
+    if (connectingChannel !== null || cancellingChannel !== null) return;
+    const reqSeq = ++connectSeqRef.current;
+    setActionError(null);
 
     if (!workerStatus.online || !workerStatus.tailscaleUrl) {
       haptic.warning();
-      Alert.alert(
-        'Publicador Local Offline',
-        'Ligue o serviço do publicador RPA no seu computador Linux (via Docker e Tailscale) para abrir o login seguro pelo celular.'
+      setActionError(
+        'Publicador offline. Inicie o serviço no computador (bun run dev:all) para conectar.'
       );
       return;
     }
 
     if (workerStatus.activeChannels && !workerStatus.activeChannels.includes(canal)) {
       haptic.warning();
-      Alert.alert(
-        'Canal Desabilitado no Publicador',
-        'Este canal opcional está desativado nas configurações do seu publicador local.'
-      );
+      setActionError('Este canal está desativado nas configurações do publicador.');
       return;
     }
 
     setConnectingChannel(canal);
     try {
-      const { sessionUrl } = await requestDynamicChannelSession(canal, workerStatus.tailscaleUrl);
-      const canOpen = await Linking.canOpenURL(sessionUrl);
-      if (!canOpen) {
-        throw new Error('Este aparelho não conseguiu abrir o link seguro da sessão.');
-      }
+      const result = await requestDynamicChannelSession(canal, workerStatus.tailscaleUrl);
       haptic.success();
-      await Linking.openURL(sessionUrl);
+      if (!result.alreadyAuthenticated) {
+        await WebBrowser.openBrowserAsync(result.sessionUrl, {
+          showTitle: true,
+          toolbarColor: palette.surface,
+          controlsColor: palette.text,
+          dismissButtonStyle: 'close',
+          presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
+        });
+      }
     } catch (err: unknown) {
       haptic.error();
-      Alert.alert(
-        'Falha ao Conectar Canal',
-        err instanceof Error
-          ? err.message
-          : 'Verifique se o seu computador está conectado à sua rede privada Tailscale.'
-      );
+      if (reqSeq === connectSeqRef.current) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível conectar. Verifique se o computador e o celular estão no Tailscale.'
+        );
+      }
     } finally {
       setConnectingChannel(null);
       void refreshStatus();
     }
   };
+
+  const handleCancelChannel = async (canal: CanalVenda) => {
+    if (connectingChannel !== null || cancellingChannel !== null) return;
+    const reqSeq = ++connectSeqRef.current;
+    setActionError(null);
+
+    if (!workerStatus.online || !workerStatus.tailscaleUrl) {
+      haptic.warning();
+      setActionError('Publicador offline para cancelar a sessão.');
+      return;
+    }
+
+    setCancellingChannel(canal);
+    try {
+      await cancelDynamicChannelSession(canal, workerStatus.tailscaleUrl);
+      haptic.light();
+    } catch (err: unknown) {
+      haptic.error();
+      if (reqSeq === connectSeqRef.current) {
+        setActionError(
+          err instanceof Error ? err.message : 'Não foi possível cancelar a sessão em andamento.'
+        );
+      }
+    } finally {
+      setCancellingChannel(null);
+      void refreshStatus();
+    }
+  };
+
+  const visibleError = actionError || diagnosticError;
 
   return (
     <Surface variant="card" style={styles.card}>
@@ -126,16 +164,17 @@ export function RpaChannelsCard() {
             color={palette.primary}
             strokeWidth={2.1}
           />
-          <Text style={[styles.title, { color: palette.text }]}>Canais de Venda & Sessões</Text>
+          <Text style={[styles.title, { color: palette.text }]}>Canais de Venda</Text>
         </View>
         <View style={styles.headerRight}>
           <Badge
-            label={workerStatus.online ? 'Worker Online' : 'Worker Offline'}
+            label={workerStatus.online ? 'Online' : 'Offline'}
             tone={workerStatus.online ? 'success' : 'neutral'}
           />
           <Pressable
             onPress={() => {
               haptic.light();
+              setActionError(null);
               void refreshStatus();
             }}
             disabled={refreshing}
@@ -155,13 +194,13 @@ export function RpaChannelsCard() {
         </View>
       </View>
 
-      <Text style={[styles.sub, { color: palette.textMuted }]}>
-        {workerStatus.online
-          ? `Conectado a ${workerStatus.hostname || 'seu computador'} via Tailscale. Nenhum cookie é salvo na nuvem.`
-          : 'Inicie o publicador local no seu computador Linux (Docker e Tailscale) para conectar sessões sem enviar cookies para a nuvem.'}
-      </Text>
+      {!workerStatus.online ? (
+        <Text style={[styles.sub, { color: palette.textMuted }]}>
+          Inicie o publicador no computador para conectar suas contas.
+        </Text>
+      ) : null}
 
-      {diagnosticError ? <ErrorBanner message={diagnosticError} /> : null}
+      {visibleError ? <ErrorBanner message={visibleError} /> : null}
 
       <View style={styles.channelList}>
         {RPA_CHANNELS.map((canal) => {
@@ -173,46 +212,77 @@ export function RpaChannelsCard() {
             workerStatus.online &&
             Array.isArray(workerStatus.activeChannels) &&
             !workerStatus.activeChannels.includes(canal.id);
-          const isAnyConnecting = connectingChannel !== null;
+          const isAnyBusy = connectingChannel !== null || cancellingChannel !== null;
+          const isAwaitingLogin = st === 'aguardando_login';
 
           return (
-            <Pressable
+            <View
               key={canal.id}
-              onPress={() => void handleConnectChannel(canal.id)}
-              disabled={isAnyConnecting}
-              accessibilityRole="button"
-              accessibilityLabel={`Conectar ${canal.nome}`}
               style={[
-                styles.channelRow,
+                styles.channelRowWrap,
                 {
                   backgroundColor: palette.surfaceSubtle,
                   borderColor: sessionInfo?.ultimo_erro ? palette.dangerText : palette.border,
-                  opacity: isAnyConnecting && connectingChannel !== canal.id ? 0.6 : 1,
+                  opacity: isAnyBusy && connectingChannel !== canal.id && cancellingChannel !== canal.id ? 0.6 : 1,
                 },
               ]}>
-              <View style={styles.flexOne}>
-                <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
-                <Text style={[styles.sub, { color: palette.textMuted }]}>
-                  {isChannelDisabledOnWorker
-                    ? 'Desabilitado no publicador local'
-                    : `${canal.modo} • Toque para ${st === 'conectado' ? 'revalidar' : 'conectar'}`}
-                </Text>
-                {validatedLabel ? (
-                  <Text style={[styles.metaText, { color: palette.textMuted }]}>
-                    Validado em {validatedLabel}
+              <Pressable
+                onPress={() => void handleConnectChannel(canal.id)}
+                disabled={isAnyBusy}
+                accessibilityRole="button"
+                accessibilityLabel={isAwaitingLogin ? `Reabrir ${canal.nome}` : `Conectar ${canal.nome}`}
+                style={styles.channelMainPress}>
+                <View style={styles.flexOne}>
+                  <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
+                  <Text style={[styles.sub, { color: palette.textMuted }]}>
+                    {isChannelDisabledOnWorker
+                      ? 'Desativado no publicador'
+                      : isAwaitingLogin
+                        ? 'Toque para reabrir'
+                        : st === 'conectado'
+                          ? 'Toque para revalidar'
+                          : 'Toque para conectar'}
                   </Text>
-                ) : null}
-                {sessionInfo?.ultimo_erro ? (
-                  <Text style={[styles.metaText, { color: palette.dangerText }]}>
-                    {sessionInfo.ultimo_erro}
-                  </Text>
-                ) : null}
-              </View>
-              <Badge
-                label={connectingChannel === canal.id ? 'Abrindo…' : badge.label}
-                tone={badge.tone}
-              />
-            </Pressable>
+                  {validatedLabel ? (
+                    <Text style={[styles.metaText, { color: palette.textMuted }]}>
+                      Validado em {validatedLabel}
+                    </Text>
+                  ) : null}
+                  {sessionInfo?.ultimo_erro ? (
+                    <Text style={[styles.metaText, { color: palette.dangerText }]}>
+                      {sessionInfo.ultimo_erro}
+                    </Text>
+                  ) : null}
+                </View>
+                <Badge
+                  label={
+                    connectingChannel === canal.id
+                      ? 'Abrindo…'
+                      : cancellingChannel === canal.id
+                        ? 'Cancelando…'
+                        : badge.label
+                  }
+                  tone={badge.tone}
+                />
+              </Pressable>
+
+              {isAwaitingLogin && workerStatus.online ? (
+                <Pressable
+                  onPress={() => void handleCancelChannel(canal.id)}
+                  disabled={isAnyBusy}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Cancelar conexão ${canal.nome}`}
+                  style={[
+                    styles.cancelBtn,
+                    {
+                      backgroundColor: palette.dangerBg,
+                      borderColor: palette.dangerText,
+                    },
+                  ]}>
+                  <Text style={[styles.cancelBtnText, { color: palette.dangerText }]}>Cancelar</Text>
+                </Pressable>
+              ) : null}
+            </View>
           );
         })}
       </View>
@@ -280,16 +350,36 @@ const styles = StyleSheet.create({
   channelList: {
     gap: 8,
   },
-  channelRow: {
+  channelRowWrap: {
     minHeight: MIN_TOUCH_TARGET,
     borderRadius: Radii.md,
     borderWidth: 1,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  channelMainPress: {
+    flex: 1,
+    minHeight: MIN_TOUCH_TARGET,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  cancelBtn: {
+    minHeight: MIN_TOUCH_TARGET,
+    paddingHorizontal: 12,
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    includeFontPadding: false,
   },
   flexOne: {
     flex: 1,

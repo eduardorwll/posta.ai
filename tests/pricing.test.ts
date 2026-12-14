@@ -6,6 +6,10 @@ import {
   calcularPrecoSugerido,
 } from '@/domain/pricing';
 
+declare const Bun: {
+  file: (path: URL | string) => { text: () => Promise<string> };
+};
+
 describe('src/domain/pricing', () => {
   it('arredondarPrecoComercial aplica degraus comerciais amigáveis', () => {
     expect(arredondarPrecoComercial(14.6)).toBe(15);
@@ -25,19 +29,33 @@ describe('src/domain/pricing', () => {
     expect(calcularPrecoSugerido(0, 'novo')).toBeNull();
   });
 
-  it('calcularCompetitividadePreco classifica corretamente as 3 zonas de mercado', () => {
+  it('calcularCompetitividadePreco classifica corretamente as 3 zonas e extremos do slider (0.6x–1.4x)', () => {
     const superComp = calcularCompetitividadePreco(85, 100);
     expect(superComp?.zona).toBe('super_competitivo');
     expect(superComp?.deltaPercent).toBe(-15);
 
-    const justo = calcularCompetitividadePreco(105, 100);
-    expect(justo?.zona).toBe('preco_justo');
-    expect(justo?.deltaPercent).toBe(5);
+    const minSlider = calcularCompetitividadePreco(60, 100);
+    expect(minSlider?.zona).toBe('super_competitivo');
+    expect(minSlider?.deltaPercent).toBe(-40);
 
-    const acima = calcularCompetitividadePreco(130, 100);
+    const justo = calcularCompetitividadePreco(100, 100);
+    expect(justo?.zona).toBe('preco_justo');
+    expect(justo?.deltaPercent).toBe(0);
+
+    const acima = calcularCompetitividadePreco(140, 100);
     expect(acima?.zona).toBe('acima_media');
-    expect(acima?.deltaPercent).toBe(30);
+    expect(acima?.deltaPercent).toBe(40);
 
     expect(calcularCompetitividadePreco(100, undefined)).toBeNull();
+  });
+
+  it('MarketPriceGauge respeita regras RNGH v3 (sem minDistance+failOffsetY e sem mutação em onBegin)', async () => {
+    const source = await Bun.file(
+      new URL('../src/components/MarketPriceGauge.tsx', import.meta.url)
+    ).text();
+    expect(source).not.toContain('minDistance');
+    expect(source).not.toContain('onBegin');
+    expect(source).toContain('useTapGesture');
+    expect(source).toContain('useExclusiveGestures');
   });
 });

@@ -23,10 +23,27 @@ import {
 } from './sessionMachine.ts';
 import { EphemeralSessionStore, type SupportedRpaChannel } from './sessionTokens.ts';
 
+function normalizeTailscaleServeUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+
+  const candidate = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:') return '';
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return '';
+    if (!trimmed.includes('://') && !host.endsWith('.ts.net')) return '';
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const OWNER_USER_ID = process.env.POSTA_AI_OWNER_USER_ID ?? '';
-const TAILSCALE_PUBLIC_URL = (process.env.TAILSCALE_SERVE_URL ?? '').replace(/\/+$/, '');
+const TAILSCALE_PUBLIC_URL = normalizeTailscaleServeUrl(process.env.TAILSCALE_SERVE_URL ?? '');
 const PROFILES_DIR = process.env.PROFILES_DIR ?? '/data/profiles';
 const WORKER_PORT = Number(process.env.WORKER_PORT ?? 3333);
 const NOVNC_PORT = Number(process.env.NOVNC_PORT ?? 6080);
@@ -60,12 +77,16 @@ const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   },
 });
 
+type CloseReason = 'timeout' | 'error' | 'user_cancelled';
+
 let browserState: BrowserSessionState = INITIAL_BROWSER_SESSION_STATE;
-let activeCloseHandler: ((errorMessage?: string) => Promise<void>) | null = null;
+let activeCloseHandler: ((errorMessage?: string, reason?: CloseReason) => Promise<void>) | null = null;
+let activeRecheckAuth: (() => Promise<boolean>) | null = null;
 let inFlightLaunchPromise: Promise<void> | null = null;
 let shuttingDown = false;
 let heartbeatInFlight = false;
 let pollInFlight = false;
+const lastAuthenticatedByChannel = new Map<SupportedRpaChannel, number>();
 
 function sendJson(res: ServerResponse, status: number, payload: Record<string, unknown>) {
   if (res.headersSent) return;
@@ -149,15 +170,140 @@ async function authenticateBearer(req: IncomingMessage): Promise<{ userId: strin
   return { userId: data.user.id };
 }
 
+function buildVncAuthHandoffHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Conectando canal — posta.ai</title>
+  <style>
+    body { margin: 0; min-height: 100dvh; display: grid; place-items: center; background: #111A18; color: #EDF5F1; font-family: system-ui, -apple-system, sans-serif; padding: 24px; text-align: center; }
+    a { color: #9BDAC1; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div>
+    <p>Abrindo tela de login do canal…</p>
+    <p><a href="/vnc/session">Toque aqui se não abrir automaticamente</a></p>
+  </div>
+  <script>window.location.replace('/vnc/session');</script>
+</body>
+</html>`;
+}
+
+function buildVncSessionWrapperHtml(canal: SupportedRpaChannel): string {
+  const safeChannelLabel =
+    canal === 'facebook_marketplace' ? 'Facebook Marketplace' : canal === 'olx' ? 'OLX' : 'Enjoei';
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Conectar ${safeChannelLabel} — posta.ai</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden; background: #111A18; color: #EDF5F1; font-family: system-ui, -apple-system, sans-serif; }
+    #frame-wrap { width: 100%; height: 100dvh; display: flex; flex-direction: column; }
+    iframe { border: 0; width: 100%; flex: 1; background: #111A18; }
+    #status-screen { display: none; width: 100%; height: 100dvh; padding: 28px; align-items: center; justify-content: center; text-align: center; }
+    .card { max-width: 360px; width: 100%; background: #182421; border: 1px solid #2E433D; border-radius: 18px; padding: 24px; }
+    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; margin-bottom: 12px; }
+    .ok .badge { background: #16352B; color: #9CE5C9; }
+    .ended .badge { background: #3D1D20; color: #F7B2B7; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0; color: #A5C0B6; font-size: 14px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div id="frame-wrap">
+    <iframe id="vnc-frame" src="/vnc/vnc.html?autoconnect=1&resize=scale&path=vnc/websockify" allow="clipboard-read; clipboard-write"></iframe>
+  </div>
+  <div id="status-screen">
+    <div id="status-card" class="card">
+      <div id="status-badge" class="badge"></div>
+      <h1 id="status-title"></h1>
+      <p id="status-msg"></p>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var frameWrap = document.getElementById('frame-wrap');
+      var vncFrame = document.getElementById('vnc-frame');
+      var screen = document.getElementById('status-screen');
+      var card = document.getElementById('status-card');
+      var badge = document.getElementById('status-badge');
+      var title = document.getElementById('status-title');
+      var msg = document.getElementById('status-msg');
+      var startedAt = Date.now();
+      var failures = 0;
+      var timer = null;
+
+      function showTerminal(kind, badgeText, heading, detail) {
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        if (vncFrame) vncFrame.src = 'about:blank';
+        if (frameWrap) frameWrap.style.display = 'none';
+        if (card) card.className = 'card ' + kind;
+        if (badge) badge.textContent = badgeText;
+        if (title) title.textContent = heading;
+        if (msg) msg.textContent = detail;
+        if (screen) screen.style.display = 'flex';
+      }
+
+      async function pollStatus() {
+        if (Date.now() - startedAt > 315000) {
+          showTerminal('ended', 'Tempo esgotado', 'Sessão expirada', 'Feche esta janela (✕) e toque novamente no canal no app.');
+          return;
+        }
+        try {
+          var res = await fetch('/vnc/session-status', { credentials: 'same-origin', cache: 'no-store' });
+          if (res.status === 401 || res.status === 403) {
+            showTerminal('ended', 'Encerrada', 'Sessão encerrada ou expirada', 'Feche esta janela (✕) e toque novamente no canal no app.');
+            return;
+          }
+          if (!res.ok) {
+            failures += 1;
+            if (failures >= 3) {
+              showTerminal('ended', 'Sem resposta', 'Conexão interrompida', 'Feche esta janela (✕) para voltar ao posta.ai e verificar o status.');
+            }
+            return;
+          }
+          failures = 0;
+          var data = await res.json();
+          if (data && data.authenticated === true) {
+            showTerminal('ok', 'Conectado', 'Login confirmado!', 'Feche esta janela (✕) para voltar ao posta.ai.');
+            return;
+          }
+          if (data && (data.phase === 'idle' || data.phase === 'closing')) {
+            showTerminal('ended', 'Encerrada', 'Sessão encerrada', 'Feche esta janela (✕) e toque novamente no canal no app.');
+          }
+        } catch (err) {
+          failures += 1;
+          if (failures >= 3) {
+            showTerminal('ended', 'Sem resposta', 'Conexão interrompida', 'Feche esta janela (✕) para voltar ao posta.ai.');
+          }
+        }
+      }
+
+      timer = setInterval(pollStatus, 1500);
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 /**
- * Abre o perfil persistente `(userId, canal)` em viewport mobile (`390x844`)
+ * Abre o perfil persistente `(userId, canal)` em viewport mobile (`430x900`)
  * governado pela máquina explícita `BrowserSessionState`:
  * `idle -> launching (síncrono!) -> awaiting_login <-> verifying -> authenticated_flushing -> closing -> idle`.
  */
 async function launchInteractiveLoginSession(
   userId: string,
   canal: SupportedRpaChannel
-): Promise<void> {
+): Promise<'already_authenticated' | 'awaiting_login'> {
   if (shuttingDown) {
     throw new HttpPayloadError(503, 'Worker em encerramento.');
   }
@@ -188,7 +334,7 @@ async function launchInteractiveLoginSession(
   let sessionTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let flushTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
-  const closeSession = async (errorMessage?: string) => {
+  const closeSession = async (errorMessage?: string, reason?: CloseReason) => {
     const closing = transitionBrowserSession(browserState, { type: 'BEGIN_CLOSE' });
     if (!closing.accepted || closing.state.phase !== 'closing') {
       return;
@@ -205,7 +351,8 @@ async function launchInteractiveLoginSession(
       flushTimeoutId = null;
     }
 
-    sessionStore.revokeVncGrantsForUserChannel(userId, canal);
+    activeRecheckAuth = null;
+    sessionStore.revokeAllForUserChannel(userId, canal);
 
     if (context) {
       const ctxToClose = context;
@@ -213,19 +360,34 @@ async function launchInteractiveLoginSession(
       await ctxToClose.close().catch(() => {});
     }
 
-    if (!wasAuthenticated && errorMessage) {
-      await supabaseAdmin
-        .from('canal_sessoes')
-        .upsert(
-          {
-            user_id: userId,
-            canal,
-            status: 'expirado',
-            ultimo_erro: errorMessage,
-          },
-          { onConflict: 'user_id,canal' }
-        )
-        .catch(() => {});
+    if (!wasAuthenticated) {
+      if (reason === 'user_cancelled') {
+        await supabaseAdmin
+          .from('canal_sessoes')
+          .upsert(
+            {
+              user_id: userId,
+              canal,
+              status: 'desconectado',
+              ultimo_erro: null,
+            },
+            { onConflict: 'user_id,canal' }
+          )
+          .catch(() => {});
+      } else if (errorMessage) {
+        await supabaseAdmin
+          .from('canal_sessoes')
+          .upsert(
+            {
+              user_id: userId,
+              canal,
+              status: 'expirado',
+              ultimo_erro: errorMessage,
+            },
+            { onConflict: 'user_id,canal' }
+          )
+          .catch(() => {});
+      }
     }
 
     activeCloseHandler = null;
@@ -234,7 +396,90 @@ async function launchInteractiveLoginSession(
 
   activeCloseHandler = closeSession;
 
-  const launchTask = (async () => {
+  const persistAuthenticatedSession = async () => {
+    if (sessionTimeoutId) {
+      clearTimeout(sessionTimeoutId);
+      sessionTimeoutId = null;
+    }
+    lastAuthenticatedByChannel.set(canal, Date.now());
+
+    await supabaseAdmin.from('canal_sessoes').upsert(
+      {
+        user_id: userId,
+        canal,
+        status: 'conectado',
+        ultima_validacao_at: new Date().toISOString(),
+        ultimo_erro: null,
+      },
+      { onConflict: 'user_id,canal' }
+    );
+
+    await supabaseAdmin
+      .from('publicacao_jobs')
+      .update({ status: 'queued' })
+      .eq('user_id', userId)
+      .eq('canal', canal)
+      .eq('status', 'aguardando_reauth');
+  };
+
+  const verifyAuthState = async (candidateUrl: string) => {
+    const nav = transitionBrowserSession(browserState, {
+      type: 'NAVIGATION_DETECTED',
+      url: candidateUrl,
+    });
+    browserState = nav.state;
+    if (!nav.accepted || !context) return;
+
+    let urlToCheck: string | null = candidateUrl;
+    while (urlToCheck && context && browserState.phase === 'verifying') {
+      try {
+        const cookies = await context.cookies();
+        if (browserState.phase !== 'verifying') {
+          return;
+        }
+
+        if (isAuthenticatedChannelSession(canal, urlToCheck, cookies)) {
+          const authDone = transitionBrowserSession(browserState, {
+            type: 'VERIFY_AUTHENTICATED',
+          });
+          browserState = authDone.state;
+          if (!authDone.accepted) return;
+
+          await persistAuthenticatedSession();
+
+          flushTimeoutId = setTimeout(() => {
+            void closeSession();
+          }, AUTH_FLUSH_DELAY_MS);
+          return;
+        }
+
+        const unauth = transitionBrowserSession(browserState, {
+          type: 'VERIFY_UNAUTHENTICATED',
+        });
+        browserState = unauth.state;
+
+        if (unauth.recheckUrl) {
+          const nextCheck = transitionBrowserSession(browserState, {
+            type: 'NAVIGATION_DETECTED',
+            url: unauth.recheckUrl,
+          });
+          browserState = nextCheck.state;
+          urlToCheck = nextCheck.accepted ? unauth.recheckUrl : null;
+        } else {
+          urlToCheck = null;
+        }
+      } catch (err) {
+        console.error('[rpa-worker] Erro ao verificar conclusão de login:', err);
+        const fallback = transitionBrowserSession(browserState, {
+          type: 'VERIFY_UNAUTHENTICATED',
+        });
+        browserState = fallback.state;
+        urlToCheck = null;
+      }
+    }
+  };
+
+  const launchTask = (async (): Promise<'already_authenticated' | 'awaiting_login'> => {
     try {
       const spec = CHANNEL_LOGIN_SPECS[canal];
       const { chromium } = await import('patchright');
@@ -256,8 +501,14 @@ async function launchInteractiveLoginSession(
 
       const launchedContext = await chromium.launchPersistentContext(profileDir, {
         headless: false,
-        viewport: { width: 390, height: 844 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        viewport: { width: 430, height: 900 },
+        args: [
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--kiosk',
+          '--window-position=0,0',
+          '--window-size=430,900',
+        ],
       });
       context = launchedContext as unknown as typeof context;
 
@@ -266,10 +517,37 @@ async function launchInteractiveLoginSession(
       }
 
       const page = launchedContext.pages()[0] ?? (await launchedContext.newPage());
+
+      // Conecta o listener antes do goto para não perder redirecionamentos imediatos
+      page.on('framenavigated', (frame) => {
+        if (frame !== page.mainFrame()) return;
+        void verifyAuthState(frame.url());
+      });
+
       await page.goto(spec.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await page.waitForLoadState('networkidle', { timeout: 2_500 }).catch(() => {});
 
       if (shuttingDown) {
         throw new Error('Worker encerrado após carregamento da página de login.');
+      }
+
+      const initialCookies = await launchedContext.cookies();
+      if (isAuthenticatedChannelSession(canal, page.url(), initialCookies)) {
+        const readyFast = transitionBrowserSession(browserState, { type: 'LAUNCH_READY' });
+        if (readyFast.accepted) browserState = readyFast.state;
+        const navFast = transitionBrowserSession(browserState, {
+          type: 'NAVIGATION_DETECTED',
+          url: page.url(),
+        });
+        if (navFast.accepted) browserState = navFast.state;
+        const authFast = transitionBrowserSession(browserState, {
+          type: 'VERIFY_AUTHENTICATED',
+        });
+        if (authFast.accepted) browserState = authFast.state;
+
+        await persistAuthenticatedSession();
+        await closeSession();
+        return 'already_authenticated';
       }
 
       const ready = transitionBrowserSession(browserState, { type: 'LAUNCH_READY' });
@@ -279,107 +557,37 @@ async function launchInteractiveLoginSession(
       browserState = ready.state;
 
       sessionTimeoutId = setTimeout(() => {
-        void closeSession('Tempo limite de 5 minutos esgotado antes de concluir o login.');
+        void closeSession('Tempo limite de 5 minutos esgotado antes de concluir o login.', 'timeout');
       }, INTERACTIVE_SESSION_TIMEOUT_MS);
 
-      const verifyAuthState = async (candidateUrl: string) => {
-        const nav = transitionBrowserSession(browserState, {
-          type: 'NAVIGATION_DETECTED',
-          url: candidateUrl,
-        });
-        browserState = nav.state;
-        if (!nav.accepted || !context) return;
-
-        let urlToCheck: string | null = candidateUrl;
-        while (urlToCheck && context && browserState.phase === 'verifying') {
-          try {
-            const cookies = await context.cookies();
-            if (browserState.phase !== 'verifying') {
-              return;
-            }
-
-            if (isAuthenticatedChannelSession(canal, urlToCheck, cookies)) {
-              const authDone = transitionBrowserSession(browserState, {
-                type: 'VERIFY_AUTHENTICATED',
-              });
-              browserState = authDone.state;
-              if (!authDone.accepted) return;
-
-              // Cancela o timeout de 5 min imediatamente para nunca sobrescrever `'conectado'`
-              if (sessionTimeoutId) {
-                clearTimeout(sessionTimeoutId);
-                sessionTimeoutId = null;
-              }
-
-              await supabaseAdmin.from('canal_sessoes').upsert(
-                {
-                  user_id: userId,
-                  canal,
-                  status: 'conectado',
-                  ultima_validacao_at: new Date().toISOString(),
-                  ultimo_erro: null,
-                },
-                { onConflict: 'user_id,canal' }
-              );
-
-              await supabaseAdmin
-                .from('publicacao_jobs')
-                .update({ status: 'queued' })
-                .eq('user_id', userId)
-                .eq('canal', canal)
-                .eq('status', 'aguardando_reauth');
-
-              flushTimeoutId = setTimeout(() => {
-                void closeSession();
-              }, AUTH_FLUSH_DELAY_MS);
-              return;
-            }
-
-            const unauth = transitionBrowserSession(browserState, {
-              type: 'VERIFY_UNAUTHENTICATED',
-            });
-            browserState = unauth.state;
-
-            if (unauth.recheckUrl) {
-              const nextCheck = transitionBrowserSession(browserState, {
-                type: 'NAVIGATION_DETECTED',
-                url: unauth.recheckUrl,
-              });
-              browserState = nextCheck.state;
-              urlToCheck = nextCheck.accepted ? unauth.recheckUrl : null;
-            } else {
-              urlToCheck = null;
-            }
-          } catch (err) {
-            console.error('[rpa-worker] Erro ao verificar conclusão de login:', err);
-            const fallback = transitionBrowserSession(browserState, {
-              type: 'VERIFY_UNAUTHENTICATED',
-            });
-            browserState = fallback.state;
-            urlToCheck = null;
-          }
+      activeRecheckAuth = async () => {
+        if (browserState.phase === 'authenticated_flushing') return true;
+        if (browserState.phase !== 'awaiting_login' && browserState.phase !== 'verifying') {
+          return false;
         }
+        await verifyAuthState(page.url());
+        return browserState.phase === 'authenticated_flushing';
       };
 
-      page.on('framenavigated', (frame) => {
-        if (frame !== page.mainFrame()) return;
-        void verifyAuthState(frame.url());
+      launchedContext.on('close', () => {
+        void closeSession('Navegador encerrado antes de confirmar o login.', 'error');
       });
 
-      launchedContext.on('close', () => {
-        void closeSession('Navegador encerrado antes de confirmar o login.');
-      });
+      return 'awaiting_login';
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao abrir página de login do canal.';
-      await closeSession(msg);
+      await closeSession(msg, 'error');
       throw new HttpPayloadError(502, `Não foi possível abrir o navegador para ${canal}: ${msg}`);
     } finally {
       inFlightLaunchPromise = null;
     }
   })();
 
-  inFlightLaunchPromise = launchTask;
-  await launchTask;
+  inFlightLaunchPromise = launchTask.then(
+    () => undefined,
+    () => undefined
+  );
+  return await launchTask;
 }
 
 function proxyVncHttp(req: IncomingMessage, res: ServerResponse, pathnameAndQuery: string) {
@@ -546,7 +754,41 @@ const server = createServer(async (req, res) => {
         });
       }
 
-      await launchInteractiveLoginSession(auth.userId, canal);
+      // Reabertura idempotente caso já exista janela aguardando login no mesmo (userId, canal)
+      if (
+        (browserState.phase === 'awaiting_login' ||
+          browserState.phase === 'verifying' ||
+          browserState.phase === 'authenticated_flushing') &&
+        browserState.userId === auth.userId &&
+        browserState.canal === canal
+      ) {
+        if (activeRecheckAuth) {
+          const already = await activeRecheckAuth();
+          if (already) {
+            return sendJson(res, 200, { status: 'already_authenticated' });
+          }
+        }
+        if (browserState.phase === 'authenticated_flushing') {
+          return sendJson(res, 200, { status: 'already_authenticated' });
+        }
+        if (
+          browserState.phase === 'awaiting_login' &&
+          browserState.userId === auth.userId &&
+          browserState.canal === canal
+        ) {
+          const reopenedTicket = sessionStore.issue(auth.userId, canal);
+          return sendJson(res, 200, {
+            status: 'interactive_required',
+            session_url: `${TAILSCALE_PUBLIC_URL}/vnc/auth?ticket=${reopenedTicket.token}`,
+            expires_at: new Date(reopenedTicket.expiresAtMs).toISOString(),
+          });
+        }
+      }
+
+      const outcome = await launchInteractiveLoginSession(auth.userId, canal);
+      if (outcome === 'already_authenticated') {
+        return sendJson(res, 200, { status: 'already_authenticated' });
+      }
 
       // Garante que a sessão permaneceu ativa após o launch antes de emitir o ticket
       if (
@@ -562,9 +804,40 @@ const server = createServer(async (req, res) => {
       const ticket = sessionStore.issue(auth.userId, canal);
 
       return sendJson(res, 200, {
+        status: 'interactive_required',
         session_url: `${TAILSCALE_PUBLIC_URL}/vnc/auth?ticket=${ticket.token}`,
         expires_at: new Date(ticket.expiresAtMs).toISOString(),
       });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/sessions/cancel') {
+      const auth = await authenticateBearer(req);
+      if (!auth) {
+        return sendJson(res, 401, { error: 'Token Supabase inválido ou ausente.' });
+      }
+      if (auth.userId !== OWNER_USER_ID) {
+        return sendJson(res, 403, { error: 'Este worker pertence a outro vendedor.' });
+      }
+
+      const body = await readJsonBody(req);
+      const requestedCanal = typeof body.canal === 'string' ? body.canal : '';
+
+      if (browserState.phase === 'authenticated_flushing') {
+        return sendJson(res, 200, { ok: true, already_authenticated: true });
+      }
+      if (browserState.phase === 'idle') {
+        return sendJson(res, 200, { ok: true, cancelled: false });
+      }
+      if (requestedCanal && browserState.canal !== requestedCanal) {
+        return sendJson(res, 409, {
+          error: `Outro canal (${browserState.canal}) está em andamento no momento.`,
+        });
+      }
+
+      if (activeCloseHandler) {
+        await activeCloseHandler(undefined, 'user_cancelled');
+      }
+      return sendJson(res, 200, { ok: true, cancelled: true });
     }
 
     if (req.method === 'GET' && url.pathname === '/vnc/auth') {
@@ -581,19 +854,19 @@ const server = createServer(async (req, res) => {
       const cookieParts = [
         `${VNC_COOKIE_NAME}=${exchanged.grant.sessionId}`,
         'HttpOnly',
-        'SameSite=Strict',
+        'SameSite=Lax',
         'Path=/vnc',
         'Max-Age=600',
       ];
       if (isHttps) cookieParts.push('Secure');
 
-      res.writeHead(302, {
+      res.writeHead(200, {
         'Set-Cookie': cookieParts.join('; '),
-        Location: '/vnc/vnc.html?autoconnect=1&resize=scale&path=vnc/websockify',
+        'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
       });
-      res.end();
+      res.end(buildVncAuthHandoffHtml());
       return;
     }
 
@@ -603,6 +876,33 @@ const server = createServer(async (req, res) => {
       if (!grant) {
         return sendJson(res, 403, { error: 'Sessão noVNC não autorizada ou expirada.' });
       }
+
+      if (req.method === 'GET' && url.pathname === '/vnc/session-status') {
+        const recentAuthMs = lastAuthenticatedByChannel.get(grant.canal) ?? 0;
+        const authenticated =
+          (browserState.phase === 'authenticated_flushing' && browserState.canal === grant.canal) ||
+          (browserState.phase === 'closing' &&
+            browserState.authenticated &&
+            browserState.canal === grant.canal) ||
+          Date.now() - recentAuthMs < 60_000;
+
+        return sendJson(res, 200, {
+          phase: browserState.phase,
+          canal: grant.canal,
+          authenticated,
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/vnc/session') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+        });
+        res.end(buildVncSessionWrapperHtml(grant.canal));
+        return;
+      }
+
       proxyVncHttp(req, res, `${url.pathname}${url.search}`);
       return;
     }

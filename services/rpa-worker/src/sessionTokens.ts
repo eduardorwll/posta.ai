@@ -174,6 +174,24 @@ export class EphemeralSessionStore {
     return revoked;
   }
 
+  /**
+   * Revoga tanto tickets pendentes quanto grants VNC ativos para `(userId, canal)`.
+   */
+  revokeAllForUserChannel(
+    userId: string,
+    canal: SupportedRpaChannel
+  ): { tickets: number; grants: number } {
+    let tickets = 0;
+    for (const [key, ticket] of this.tickets.entries()) {
+      if (ticket.userId === userId && ticket.canal === canal) {
+        this.tickets.delete(key);
+        tickets += 1;
+      }
+    }
+    const grants = this.revokeVncGrantsForUserChannel(userId, canal);
+    return { tickets, grants };
+  }
+
   pruneExpired(nowMs = Date.now()): number {
     let removed = 0;
     for (const [key, ticket] of this.tickets.entries()) {

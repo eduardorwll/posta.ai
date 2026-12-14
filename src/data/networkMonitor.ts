@@ -59,7 +59,20 @@ function mapNetworkState(state: Network.NetworkState): NetworkSnapshot {
   };
 }
 
+function areSnapshotsEqual(a: NetworkSnapshot, b: NetworkSnapshot): boolean {
+  return (
+    a.isConnected === b.isConnected &&
+    a.isInternetReachable === b.isInternetReachable &&
+    a.transport === b.transport &&
+    a.isMetered === b.isMetered &&
+    Boolean(a.isCaptivePortal) === Boolean(b.isCaptivePortal)
+  );
+}
+
 function notifyAll(next: NetworkSnapshot) {
+  if (areSnapshotsEqual(latestSnapshot, next)) {
+    return;
+  }
   latestSnapshot = next;
   for (const listener of listeners) {
     listener(next);

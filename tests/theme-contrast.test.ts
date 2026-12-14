@@ -46,5 +46,25 @@ describe('Paleta Botânico Pastel — Guarda Automatizada de Contraste WCAG AA (
         expect(ratio).toBeGreaterThanOrEqual(4.5);
       }
     });
+
+    it(`bolinha do Switch no modo ${mode} (ON e OFF) e knob do slider atingem contraste de componente UI (>= 3.0:1)`, () => {
+      const palette = BotanicoPalettes[mode];
+      const thumbOn = palette.onPrimary;
+      const offTrackBg = mode === 'dark' ? '#2B3F39' : '#D5E5DC';
+      const offThumbBg = mode === 'dark' ? '#EDF5F1' : '#1F6F5B';
+
+      expect(contrastRatio(thumbOn, palette.primary)).toBeGreaterThanOrEqual(3.0);
+      expect(contrastRatio(offThumbBg, offTrackBg)).toBeGreaterThanOrEqual(3.0);
+
+      // Knob do MarketPriceGauge sobre as 3 zonas da régua
+      const knobBg = mode === 'dark' ? '#FFFFFF' : '#132A23';
+      const zones =
+        mode === 'dark'
+          ? ['#237355', '#17533E', '#9A521D']
+          : ['#94DFC0', '#56B28F', '#F7C297'];
+      for (const zoneColor of zones) {
+        expect(contrastRatio(knobBg, zoneColor)).toBeGreaterThanOrEqual(3.0);
+      }
+    });
   }
 });

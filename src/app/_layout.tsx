@@ -1,3 +1,4 @@
+import '@/lib/cryptoBootstrap';
 import { useLinkingURL } from 'expo-linking';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -8,6 +9,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useAppTheme } from '@/constants/theme';
 import { subscribeNetworkSnapshot } from '@/data/networkMonitor';
+import type { NetworkSnapshot } from '@/domain/syncPolicy';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useProductStore } from '@/store/useProductStore';
 import { useThemeStore } from '@/store/useThemeStore';
@@ -37,16 +39,46 @@ export default function RootLayout() {
 
   // Monitoramento reativo de conectividade (Wi-Fi / 4G / Offline) + foreground resume
   useEffect(() => {
+    const isUsableNetwork = (net: NetworkSnapshot) =>
+      net.isConnected &&
+      net.isInternetReachable &&
+      net.transport !== 'none' &&
+      !net.isCaptivePortal;
+
+    let prevSnapshot: NetworkSnapshot | null = null;
+
     const unsubscribeNet = subscribeNetworkSnapshot((snapshot) => {
       const productStore = useProductStore.getState();
       productStore.setNetworkSnapshot(snapshot);
-      if (snapshot.isConnected && snapshot.isInternetReachable && useAuthStore.getState().session) {
+
+      const previous = prevSnapshot;
+      prevSnapshot = snapshot;
+
+      const isUsable = isUsableNetwork(snapshot);
+      if (!isUsable) return;
+
+      const shouldTriggerSync =
+        previous === null ||
+        !isUsableNetwork(previous) ||
+        (previous.isMetered && !snapshot.isMetered);
+
+      const authState = useAuthStore.getState();
+      if (
+        shouldTriggerSync &&
+        authState.authPhase === 'authenticated' &&
+        authState.session
+      ) {
         void productStore.syncNow();
       }
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && useAuthStore.getState().session) {
+      const authState = useAuthStore.getState();
+      if (
+        nextState === 'active' &&
+        authState.authPhase === 'authenticated' &&
+        authState.session
+      ) {
         void useProductStore.getState().syncNow();
       }
     });
@@ -71,9 +103,16 @@ export default function RootLayout() {
 
     const inAuthGroup = segments[0] === '(auth)';
 
+    if (authPhase === 'password_recovery') {
+      if (!inAuthGroup || segments[1] !== 'redefinir-senha') {
+        router.replace('/(auth)/redefinir-senha' as never);
+      }
+      return;
+    }
+
     if (!session && !inAuthGroup) {
       router.replace('/(auth)/login' as never);
-    } else if (session && inAuthGroup) {
+    } else if (session && authPhase === 'authenticated' && inAuthGroup) {
       router.replace('/(tabs)/captura' as never);
     }
   }, [isInitialized, authPhase, session, segments, router]);

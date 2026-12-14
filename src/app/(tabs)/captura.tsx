@@ -207,8 +207,8 @@ export default function CapturaScreen() {
 
       haptic.success();
       const offlineMsg = !network.isConnected
-        ? 'Salvo no SQLite local! Será sincronizado automaticamente assim que houver conexão conforme sua política de rede.'
-        : 'Salvo no catálogo local e colocado na fila de sincronização + IA multimodal.';
+        ? 'Salvo no aparelho. Será enviado automaticamente quando houver conexão.'
+        : 'Salvo e adicionado à fila de envio.';
 
       // Limpa imediatamente para evitar envio duplicado caso o usuário feche o Alert pelo botão Voltar do Android
       resetForm();
@@ -240,7 +240,7 @@ export default function CapturaScreen() {
             },
           ]}
           showsVerticalScrollIndicator={false}>
-          <AppHeader subtitle="Cadastre itens mesmo offline — sincroniza conforme sua rede" />
+          <AppHeader />
 
           <SyncStatusBar onOpenDiagnostics={() => setIsQueueOpen(true)} />
 
@@ -299,7 +299,7 @@ export default function CapturaScreen() {
             />
 
             <AppInput
-              label="Detalhes e Observações para a IA"
+              label="Detalhes"
               value={notes}
               onChangeText={setNotes}
               placeholder="Ex.: Tamanho G, pequeno desgaste no bolso esquerdo, botões originais…"

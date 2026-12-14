@@ -85,7 +85,10 @@ serve(async (req: Request) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
-    const geminiModel = Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.5-flash-lite';
+    const rawGeminiModel = (Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.5-flash-lite').trim();
+    const geminiModel = /^[a-zA-Z0-9._-]+$/.test(rawGeminiModel)
+      ? rawGeminiModel
+      : 'gemini-3.5-flash-lite';
 
     if (!supabaseUrl || !supabaseServiceKey) {
       return jsonResponse({ error: 'Configuração do Supabase incompleta na Edge Function.' }, 500);
@@ -101,7 +104,7 @@ serve(async (req: Request) => {
       );
     }
 
-    // 1. Validação da Autenticação do Usuário via JWT
+    // 1. Validação da Autenticação do Usuário via JWT (ou service role para diagnóstico)
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
       return jsonResponse({ error: 'Cabeçalho de autorização não fornecido.' }, 401);
@@ -109,7 +112,64 @@ serve(async (req: Request) => {
 
     supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
 
-    const token = authHeader.replace('Bearer ', '');
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const body = await req.json().catch(() => ({}));
+
+    if (body?.action === 'verify_ai') {
+      if (!token) {
+        return jsonResponse({ error: 'Token de autenticação inválido ou expirado.' }, 401);
+      }
+
+      const isServiceCaller = token === supabaseServiceKey;
+      if (!isServiceCaller) {
+        const {
+          data: { user: callerUser },
+          error: callerError,
+        } = await supabaseAdmin.auth.getUser(token);
+        if (callerError || !callerUser) {
+          return jsonResponse({ error: 'Token de autenticação inválido ou expirado.' }, 401);
+        }
+      }
+
+      const probeEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}`;
+      const probeRes = await fetch(probeEndpoint, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': geminiApiKey },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      const probeData = (await probeRes.json().catch(() => null)) as {
+        name?: string;
+        displayName?: string;
+        error?: { status?: string; message?: string };
+      } | null;
+
+      if (probeRes.ok) {
+        return jsonResponse(
+          {
+            ok: true,
+            valid: true,
+            model: geminiModel,
+            displayName: probeData?.displayName ?? geminiModel,
+          },
+          200
+        );
+      }
+
+      const errStatus = probeData?.error?.status ? `${probeData.error.status}: ` : '';
+      const errMsg = (probeData?.error?.message ?? `HTTP ${probeRes.status}`).slice(0, 200);
+      return jsonResponse(
+        {
+          ok: false,
+          valid: false,
+          model: geminiModel,
+          status: probeRes.status,
+          error: `${errStatus}${errMsg}`,
+        },
+        200
+      );
+    }
+
     const {
       data: { user },
       error: userError,
@@ -120,7 +180,6 @@ serve(async (req: Request) => {
     }
 
     // 2. Extração e Validação do Payload
-    const body = await req.json().catch(() => ({}));
     const produtoId = typeof body?.produto_id === 'string' ? body.produto_id.trim() : '';
     const tomVoz = typeof body?.tom_voz === 'string' && body.tom_voz in TONS_VOZ_GUIA ? body.tom_voz : 'Brechó';
 
@@ -243,7 +302,7 @@ DIRETRIZES OBRIGATÓRIAS:
 7. preco_medio_mercado, preco_minimo_mercado, preco_maximo_mercado: Valores realistas em BRL de referência de mercado para item equivalente novo/padrão no Brasil (apenas números positivos).
 8. justificativa_preco: Resumo objetivo (máx 180 caracteres) explicando a referência de mercado estimada.`;
 
-    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiApiKey}`;
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`;
 
     const geminiPayload = {
       contents: [
@@ -309,7 +368,10 @@ DIRETRIZES OBRIGATÓRIAS:
 
     const geminiResponse = await fetch(geminiEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiApiKey,
+      },
       body: JSON.stringify(geminiPayload),
       signal: AbortSignal.timeout(25_000),
     });

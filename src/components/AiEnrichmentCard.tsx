@@ -51,43 +51,34 @@ export function AiEnrichmentCard({
                 styles.title,
                 { color: isProcessing ? palette.onPastelLavender : palette.text },
               ]}>
-              IA Multimodal & Precificação
-            </Text>
-            <Text
-              style={[
-                styles.subtitle,
-                { color: isProcessing ? palette.onPastelLavender : palette.textMuted },
-              ]}>
-              Gemini 3.5 Flash-Lite • Custo Zero
+              Descrição e Preço com IA
             </Text>
           </View>
         </View>
 
         {alreadyEnriched && !isProcessing ? (
-          <Badge label="Enriquecido" tone="success" />
+          <Badge label="Gerado" tone="success" />
         ) : null}
       </View>
 
-      <Text
-        style={[
-          styles.description,
-          { color: isProcessing ? palette.onPastelLavender : palette.textMuted },
-        ]}>
-        {isPublished
-          ? 'Este anúncio já foi publicado. Para evitar divergências com o marketplace, a regeneração por IA fica bloqueada.'
-          : waitingPhotos
-            ? `Falta enviar ${pendingMediaCount} foto(s) para o Storage antes de analisar com a IA. No modo Híbrido, o envio automático ocorre ao conectar no Wi-Fi.`
-            : isProcessing
-              ? 'Analisando as fotos e estimando referência de preço C2C no mercado brasileiro…'
-              : alreadyEnriched
-                ? 'Você pode regenerar título, descrições e estimativa de preço ou editar os campos abaixo.'
-                : 'Analise as fotos deste produto para gerar título comercial, descrições e faixa de preço sugerida.'}
-      </Text>
+      {isPublished || waitingPhotos || isProcessing ? (
+        <Text
+          style={[
+            styles.description,
+            { color: isProcessing ? palette.onPastelLavender : palette.textMuted },
+          ]}>
+          {isPublished
+            ? 'Anúncio já publicado — regeneração bloqueada.'
+            : waitingPhotos
+              ? `Envie as ${pendingMediaCount} foto(s) pendente(s) antes de gerar com IA.`
+              : 'Analisando fotos e estimando faixa de preço…'}
+        </Text>
+      ) : null}
 
       {isPublished ? null : waitingPhotos ? (
         onForceUploadPhotos ? (
           <AppButton
-            label="Enviar Fotos Agora (Usar Rede Atual)"
+            label="Enviar Fotos Agora"
             variant="peach"
             compact
             disabled={disabled}

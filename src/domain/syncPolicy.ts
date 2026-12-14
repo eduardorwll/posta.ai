@@ -174,10 +174,10 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
     };
   }
 
-  if (isSyncing) {
+  if (isSyncing && unsyncedCount > 0) {
     return {
       kind: 'syncing',
-      message: 'Sincronizando com o Supabase…',
+      message: 'Sincronizando…',
     };
   }
 
@@ -187,8 +187,8 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
       unsyncedCount,
       message:
         unsyncedCount > 0
-          ? `Modo offline • ${unsyncedCount} item(ns) salvo(s) localmente`
-          : 'Modo offline • visualizando catálogo local',
+          ? `Sem conexão • ${unsyncedCount} salvo(s) no aparelho`
+          : 'Sem conexão • catálogo local',
     };
   }
 
@@ -198,8 +198,8 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
       unsyncedCount,
       message:
         unsyncedCount > 0
-          ? `Pendência na fila (${unsyncedCount}): toque para ver detalhes`
-          : 'Falha ao atualizar catálogo da nuvem — toque para tentar novamente',
+          ? `Pendência no envio (${unsyncedCount}) — toque para ver`
+          : 'Falha ao atualizar — toque para tentar novamente',
     };
   }
 
@@ -207,7 +207,7 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
     return {
       kind: 'waiting_wifi',
       unsyncedCount,
-      message: `${unsyncedCount} envio(s) aguardando Wi-Fi (modo Híbrido/Wi-Fi)`,
+      message: `${unsyncedCount} envio(s) aguardando Wi-Fi`,
     };
   }
 
@@ -215,7 +215,7 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
     return {
       kind: 'pending',
       unsyncedCount,
-      message: `${unsyncedCount} alteração(ões) pendente(s) — toque para sincronizar`,
+      message: `${unsyncedCount} item(ns) aguardando envio — toque para sincronizar`,
     };
   }
 

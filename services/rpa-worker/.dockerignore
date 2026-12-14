@@ -1,0 +1,4 @@
+profiles/
+.env
+.env.*
+node_modules/

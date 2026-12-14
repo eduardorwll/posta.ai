@@ -1,10 +1,16 @@
 import { CheckmarkCircle02Icon, Tag01Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import {
+  GestureDetector,
+  useExclusiveGestures,
+  usePanGesture,
+  useTapGesture,
+} from 'react-native-gesture-handler';
 
 import { AppButton, Badge, Surface } from '@/components/ui/primitives';
-import { useAppTheme } from '@/constants/theme';
+import { MIN_TOUCH_TARGET, useAppTheme } from '@/constants/theme';
 import { calcularCompetitividadePreco, getCompetitivenessTone } from '@/domain/pricing';
 import { formatBrl } from '@/domain/product';
 import { haptic } from '@/lib/haptics';
@@ -20,10 +26,23 @@ interface MarketPriceGaugeProps {
   onAdoptSuggestedPrice: (price: number) => void;
 }
 
+function computePriceFromX(
+  x: number,
+  width: number,
+  minBound: number,
+  maxBound: number,
+  step: number
+): number {
+  const ratio = Math.max(0, Math.min(1, x / width));
+  const raw = minBound + ratio * (maxBound - minBound);
+  const rounded = Math.round(raw / step) * step;
+  return Number(Math.max(minBound, Math.min(maxBound, rounded)).toFixed(2));
+}
+
 /**
- * Etapa 3 — Régua Visual de Inteligência de Mercado (`MarketPriceGauge`):
- * Compara o preço desejado pelo vendedor com o preço sugerido ponderado por condição
- * e oferece adoção em 1 toque com feedback tátil.
+ * Slider interativo de Inteligência de Mercado (`MarketPriceGauge`):
+ * Compara e permite ajustar diretamente o preço desejado entre 0.6x e 1.4x
+ * do valor sugerido, mantendo adoção em 1 toque.
  */
 export function MarketPriceGauge({
   precoUsuario,
@@ -34,22 +53,76 @@ export function MarketPriceGauge({
   justificativa,
   onAdoptSuggestedPrice,
 }: MarketPriceGaugeProps) {
-  const { palette } = useAppTheme();
+  const { isDark, palette } = useAppTheme();
+  const [trackWidth, setTrackWidth] = useState(0);
+  const lastEmittedRef = useRef<number | null>(null);
 
-  if (!precoSugerido || precoSugerido <= 0) {
+  const safeSuggested = precoSugerido && precoSugerido > 0 ? precoSugerido : 0;
+  const minBound = safeSuggested * 0.6;
+  const maxBound = safeSuggested * 1.4;
+  const step = safeSuggested >= 100 ? 1 : 0.5;
+
+  const updatePriceFromGesture = useCallback(
+    (x: number) => {
+      if (trackWidth <= 0 || safeSuggested <= 0) return;
+      const nextPrice = computePriceFromX(x, trackWidth, minBound, maxBound, step);
+      if (lastEmittedRef.current !== nextPrice) {
+        lastEmittedRef.current = nextPrice;
+        haptic.selection();
+        onAdoptSuggestedPrice(nextPrice);
+      }
+    },
+    [trackWidth, safeSuggested, minBound, maxBound, step, onAdoptSuggestedPrice]
+  );
+
+  const panGesture = usePanGesture({
+    runOnJS: true,
+    activeOffsetX: [-8, 8],
+    failOffsetY: [-14, 14],
+    onActivate: (event) => {
+      lastEmittedRef.current = null;
+      updatePriceFromGesture(event.x);
+    },
+    onUpdate: (event) => {
+      updatePriceFromGesture(event.x);
+    },
+    onDeactivate: () => {
+      lastEmittedRef.current = null;
+    },
+  });
+
+  const tapGesture = useTapGesture({
+    runOnJS: true,
+    maxDistance: 10,
+    onDeactivate: (event) => {
+      if (!event.canceled) {
+        lastEmittedRef.current = null;
+        updatePriceFromGesture(event.x);
+      }
+    },
+  });
+
+  const sliderGesture = useExclusiveGestures(panGesture, tapGesture);
+
+  if (safeSuggested <= 0) {
     return null;
   }
 
-  const comp = calcularCompetitividadePreco(precoUsuario, precoSugerido);
+  const comp = calcularCompetitividadePreco(precoUsuario, safeSuggested);
   const badgeTone = getCompetitivenessTone(comp?.zona);
 
-  // Posição relativa (0% a 100%) do preço do vendedor na régua [0.6x .. 1.4x] do sugerido
-  const minBound = precoSugerido * 0.6;
-  const maxBound = precoSugerido * 1.4;
-  const clamped = Math.max(minBound, Math.min(maxBound, Number.isFinite(precoUsuario) ? precoUsuario : precoSugerido));
+  const clamped = Math.max(
+    minBound,
+    Math.min(maxBound, Number.isFinite(precoUsuario) ? precoUsuario : safeSuggested)
+  );
   const markerPercent = Math.round(((clamped - minBound) / (maxBound - minBound)) * 100);
+  const alreadyAdopted = Math.abs(precoUsuario - safeSuggested) < 0.01;
 
-  const alreadyAdopted = Math.abs(precoUsuario - precoSugerido) < 0.01;
+  // Cores distintas de alto contraste para as 3 zonas em Light e Dark (knob >= 3.0:1 em todas)
+  const zoneCompetitiveBg = isDark ? '#237355' : '#94DFC0';
+  const zoneFairBg = isDark ? '#17533E' : '#56B28F';
+  const zoneAboveBg = isDark ? '#9A521D' : '#F7C297';
+  const knobBg = isDark ? '#FFFFFF' : '#132A23';
 
   return (
     <Surface variant="subtle" style={styles.card}>
@@ -63,15 +136,15 @@ export function MarketPriceGauge({
 
       <View style={styles.metricsRow}>
         <View style={styles.metricCol}>
-          <Text style={[styles.metricLabel, { color: palette.textMuted }]}>Sugerido (condição)</Text>
+          <Text style={[styles.metricLabel, { color: palette.textMuted }]}>Sugerido</Text>
           <Text style={[styles.metricValue, { color: palette.primary }]}>
-            {formatBrl(precoSugerido)}
+            {formatBrl(safeSuggested)}
           </Text>
         </View>
 
         {precoMedioMercado ? (
           <View style={styles.metricCol}>
-            <Text style={[styles.metricLabel, { color: palette.textMuted }]}>Média C2C</Text>
+            <Text style={[styles.metricLabel, { color: palette.textMuted }]}>Média de mercado</Text>
             <Text style={[styles.metricValue, { color: palette.text }]}>
               {formatBrl(precoMedioMercado)}
             </Text>
@@ -88,24 +161,32 @@ export function MarketPriceGauge({
         ) : null}
       </View>
 
-      {/* Régua visual em 3 zonas pastel */}
-      <View style={styles.trackWrap}>
-        <View style={styles.track}>
-          <View style={[styles.zone, { flex: 3, backgroundColor: palette.successBg }]} />
-          <View style={[styles.zone, { flex: 4, backgroundColor: palette.pastelMint }]} />
-          <View style={[styles.zone, { flex: 3, backgroundColor: palette.pastelPeach }]} />
-        </View>
+      {/* Slider interativo em 3 zonas com alvo >= 48dp */}
+      <GestureDetector gesture={sliderGesture}>
         <View
-          style={[
-            styles.marker,
-            {
-              left: `${markerPercent}%`,
-              backgroundColor: palette.primary,
-              borderColor: palette.surface,
-            },
-          ]}
-        />
-      </View>
+          onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Ajustar preço desejado na régua de mercado"
+          style={styles.trackWrap}>
+          <View style={[styles.track, { borderColor: palette.border }]}>
+            <View style={[styles.zone, { flex: 3, backgroundColor: zoneCompetitiveBg }]} />
+            <View style={[styles.zone, { flex: 4, backgroundColor: zoneFairBg }]} />
+            <View style={[styles.zone, { flex: 3, backgroundColor: zoneAboveBg }]} />
+          </View>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.marker,
+              {
+                left: `${markerPercent}%`,
+                backgroundColor: knobBg,
+                borderColor: palette.primary,
+              },
+            ]}
+          />
+        </View>
+      </GestureDetector>
 
       {comp ? (
         <Text style={[styles.hint, { color: palette.textMuted }]}>{comp.hint}</Text>
@@ -117,7 +198,7 @@ export function MarketPriceGauge({
 
       {!alreadyAdopted ? (
         <AppButton
-          label={`Adotar Preço Sugerido (${formatBrl(precoSugerido)})`}
+          label={`Adotar Preço Sugerido (${formatBrl(safeSuggested)})`}
           variant="peach"
           compact
           icon={
@@ -130,7 +211,7 @@ export function MarketPriceGauge({
           }
           onPress={() => {
             haptic.success();
-            onAdoptSuggestedPrice(precoSugerido);
+            onAdoptSuggestedPrice(safeSuggested);
           }}
         />
       ) : null}
@@ -184,13 +265,14 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   trackWrap: {
-    height: 18,
+    height: MIN_TOUCH_TARGET,
     justifyContent: 'center',
     position: 'relative',
   },
   track: {
-    height: 10,
+    height: 12,
     borderRadius: Radii.pill,
+    borderWidth: 1,
     overflow: 'hidden',
     flexDirection: 'row',
   },
@@ -199,11 +281,11 @@ const styles = StyleSheet.create({
   },
   marker: {
     position: 'absolute',
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    borderWidth: 2.5,
-    marginLeft: -8,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 3,
+    marginLeft: -12,
   },
   hint: {
     fontSize: 12,

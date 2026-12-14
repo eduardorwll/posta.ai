@@ -220,6 +220,165 @@ describe('AuthMachineState (src/domain/authState.ts)', () => {
     expect(state.phase).toBe('authenticated');
     expect(state.session?.token).toBe('t-link');
   });
+
+  it('password_recovery resiste a SIGNED_IN/TOKEN_REFRESHED/USER_UPDATED e só libera em PASSWORD_UPDATED', () => {
+    let state = createInitialAuthMachineState<FakeSession, FakeUser>();
+    state = transitionAuthState(state, { type: 'BOOT_RESOLVED', session: null, user: null });
+
+    // Fluxo implícito (#access_token=...&type=recovery): setSession emite SIGNED_IN antes de resolver
+    state = transitionAuthState(state, { type: 'RECOVERY_LINK_STARTED' });
+    expect(state.phase).toBe('authenticating');
+    expect(state.pendingRecovery).toBe(true);
+
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'SIGNED_IN',
+      session: { token: 't-rec-1' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('password_recovery');
+    expect(state.pendingRecovery).toBe(false);
+    expect(state.session?.token).toBe('t-rec-1');
+
+    // Auto-refresh ou USER_UPDATED em segundo plano NÃO pode redirecionar para authenticated
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'TOKEN_REFRESHED',
+      session: { token: 't-rec-2' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('password_recovery');
+    expect(state.session?.token).toBe('t-rec-2');
+
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'USER_UPDATED',
+      session: { token: 't-rec-2' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('password_recovery');
+
+    // Somente PASSWORD_UPDATED conclui o fluxo para authenticated
+    state = transitionAuthState(state, {
+      type: 'PASSWORD_UPDATED',
+      session: { token: 't-rec-2' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('authenticated');
+    expect(state.hasLockedOfflineData).toBe(false);
+  });
+
+  it('cancelar ou receber SIGNED_OUT em password_recovery preserva hasLockedOfflineData sem apagar dados', () => {
+    let state = createInitialAuthMachineState<FakeSession, FakeUser>();
+    state = transitionAuthState(state, {
+      type: 'BOOT_RESOLVED',
+      session: { token: 't1' },
+      user: { id: 'u1' },
+    });
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'SIGNED_OUT',
+      session: null,
+      user: null,
+    });
+    expect(state.phase).toBe('session_expired_locked');
+    expect(state.hasLockedOfflineData).toBe(true);
+
+    // Entra em recovery mantendo hasLockedOfflineData
+    state = transitionAuthState(state, { type: 'RECOVERY_LINK_STARTED' });
+    state = transitionAuthState(state, {
+      type: 'RECOVERY_SESSION_READY',
+      session: { token: 't-rec' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('password_recovery');
+    expect(state.hasLockedOfflineData).toBe(true);
+    expect(deriveAuthFlags(state).sessionExpiredLocked).toBe(false);
+
+    // signOut({ scope: 'local' }) emite SIGNED_OUT -> restaura session_expired_locked intacto
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'SIGNED_OUT',
+      session: null,
+      user: null,
+    });
+    expect(state.phase).toBe('session_expired_locked');
+    expect(state.session).toBeNull();
+    expect(deriveAuthFlags(state).sessionExpiredLocked).toBe(true);
+
+    // Novo recovery + RECOVERY_CANCELLED explícito também preserva session_expired_locked
+    state = transitionAuthState(state, {
+      type: 'RECOVERY_SESSION_READY',
+      session: { token: 't-rec-2' },
+      user: { id: 'u1' },
+    });
+    state = transitionAuthState(state, { type: 'RECOVERY_CANCELLED' });
+    expect(state.phase).toBe('session_expired_locked');
+    expect(state.session).toBeNull();
+  });
+
+  it('signing_out bloqueia todos os eventos de recuperação de senha', () => {
+    let state = createInitialAuthMachineState<FakeSession, FakeUser>();
+    state = transitionAuthState(state, {
+      type: 'BOOT_RESOLVED',
+      session: { token: 't1' },
+      user: { id: 'u1' },
+    });
+    state = transitionAuthState(state, { type: 'SIGN_OUT_STARTED' });
+
+    state = transitionAuthState(state, { type: 'RECOVERY_LINK_STARTED' });
+    state = transitionAuthState(state, {
+      type: 'RECOVERY_SESSION_READY',
+      session: { token: 't-rec' },
+      user: { id: 'u1' },
+    });
+    state = transitionAuthState(state, { type: 'PASSWORD_UPDATED' });
+    state = transitionAuthState(state, { type: 'RECOVERY_CANCELLED' });
+
+    expect(state.phase).toBe('signing_out');
+    expect(state.session).toBeNull();
+  });
+
+  it('falha de código OTP em RECOVERY_LINK_STARTED preserva hasLockedOfflineData e permite nova tentativa', () => {
+    let state = createInitialAuthMachineState<FakeSession, FakeUser>();
+    state = transitionAuthState(state, {
+      type: 'BOOT_RESOLVED',
+      session: { token: 't1' },
+      user: { id: 'u1' },
+    });
+    state = transitionAuthState(state, {
+      type: 'SUPABASE_EVENT',
+      event: 'SIGNED_OUT',
+      session: null,
+      user: null,
+    });
+    expect(state.phase).toBe('session_expired_locked');
+
+    // Usuário digita OTP errado -> erro exibido, pendingRecovery resetado, dados offline continuam protegidos
+    state = transitionAuthState(state, { type: 'RECOVERY_LINK_STARTED' });
+    state = transitionAuthState(state, { type: 'AUTH_FAILED', error: 'Código inválido.' });
+    expect(state.phase).toBe('session_expired_locked');
+    expect(state.pendingRecovery).toBe(false);
+    expect(state.hasLockedOfflineData).toBe(true);
+    expect(state.error).toBe('Código inválido.');
+
+    // Nova tentativa com OTP correto entra em password_recovery e conclui após updateUser
+    state = transitionAuthState(state, { type: 'RECOVERY_LINK_STARTED' });
+    state = transitionAuthState(state, {
+      type: 'RECOVERY_SESSION_READY',
+      session: { token: 't-otp' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('password_recovery');
+
+    state = transitionAuthState(state, {
+      type: 'PASSWORD_UPDATED',
+      session: { token: 't-otp' },
+      user: { id: 'u1' },
+    });
+    expect(state.phase).toBe('authenticated');
+    expect(state.hasLockedOfflineData).toBe(false);
+  });
 });
 
 describe('ProductStatus Transitions & SyncBannerState', () => {

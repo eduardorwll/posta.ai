@@ -154,6 +154,26 @@ export default function LoginScreen() {
             }
           />
 
+          <View style={styles.forgotRow}>
+            <Pressable
+              onPress={() => {
+                haptic.selection();
+                clearError();
+                const trimmedEmail = email.trim();
+                router.push({
+                  pathname: '/(auth)/recuperar-senha',
+                  params: trimmedEmail ? { email: trimmedEmail } : undefined,
+                } as never);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Esqueci minha senha"
+              style={styles.forgotBtn}>
+              <Text style={[styles.forgotText, { color: palette.primary }]}>
+                Esqueci minha senha
+              </Text>
+            </Pressable>
+          </View>
+
           <AppButton
             label="Entrar"
             variant="primary"
@@ -242,6 +262,21 @@ const styles = StyleSheet.create({
     marginRight: -10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  forgotRow: {
+    alignItems: 'flex-end',
+    marginTop: -4,
+  },
+  forgotBtn: {
+    minHeight: MIN_TOUCH_TARGET,
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  forgotText: {
+    fontSize: 13,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
+    includeFontPadding: false,
   },
   footerRow: {
     flexDirection: 'row',

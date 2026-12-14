@@ -3,11 +3,15 @@ export type AuthPhase =
   | 'unauthenticated'
   | 'awaiting_email_confirmation'
   | 'authenticating'
+  | 'password_recovery'
   | 'authenticated'
   | 'session_expired_locked'
   | 'signing_out';
 
-export type RestorableAuthPhase = Exclude<AuthPhase, 'authenticating' | 'signing_out'>;
+export type RestorableAuthPhase = Exclude<
+  AuthPhase,
+  'authenticating' | 'signing_out' | 'password_recovery'
+>;
 
 export type SupabaseAuthEventName =
   | 'INITIAL_SESSION'
@@ -22,6 +26,7 @@ export interface AuthMachineState<TSession, TUser> {
   phase: AuthPhase;
   isInitialized: boolean;
   hasLockedOfflineData: boolean;
+  pendingRecovery: boolean;
   returnPhaseOnCancel: RestorableAuthPhase;
   session: TSession | null;
   user: TUser | null;
@@ -31,7 +36,11 @@ export interface AuthMachineState<TSession, TUser> {
 export type AuthMachineEvent<TSession, TUser> =
   | { type: 'BOOT_RESOLVED'; session: TSession | null; user: TUser | null }
   | { type: 'AUTH_STARTED' }
+  | { type: 'RECOVERY_LINK_STARTED' }
   | { type: 'AUTH_SUCCEEDED'; session: TSession; user: TUser | null }
+  | { type: 'RECOVERY_SESSION_READY'; session: TSession; user: TUser | null }
+  | { type: 'PASSWORD_UPDATED'; session?: TSession | null; user?: TUser | null }
+  | { type: 'RECOVERY_CANCELLED' }
   | { type: 'EMAIL_CONFIRMATION_REQUIRED' }
   | { type: 'AUTH_FAILED'; error: string }
   | { type: 'AUTH_CANCELLED' }
@@ -53,6 +62,7 @@ export function createInitialAuthMachineState<TSession, TUser>(): AuthMachineSta
     phase: 'booting',
     isInitialized: false,
     hasLockedOfflineData: false,
+    pendingRecovery: false,
     returnPhaseOnCancel: 'unauthenticated',
     session: null,
     user: null,
@@ -71,7 +81,8 @@ export function deriveAuthFlags<TSession, TUser>(state: AuthMachineState<TSessio
     sessionExpiredLocked:
       state.hasLockedOfflineData &&
       state.phase !== 'authenticated' &&
-      state.phase !== 'signing_out',
+      state.phase !== 'signing_out' &&
+      state.phase !== 'password_recovery',
   };
 }
 
@@ -115,6 +126,7 @@ export function transitionAuthState<TSession, TUser>(
           phase: 'authenticated',
           isInitialized: true,
           hasLockedOfflineData: false,
+          pendingRecovery: false,
           returnPhaseOnCancel: 'authenticated',
           session: event.session,
           user: event.user,
@@ -125,6 +137,7 @@ export function transitionAuthState<TSession, TUser>(
         ...current,
         phase: current.hasLockedOfflineData ? 'session_expired_locked' : 'unauthenticated',
         isInitialized: true,
+        pendingRecovery: false,
         returnPhaseOnCancel: current.hasLockedOfflineData
           ? 'session_expired_locked'
           : 'unauthenticated',
@@ -137,10 +150,27 @@ export function transitionAuthState<TSession, TUser>(
       if (current.phase === 'signing_out' || current.phase === 'authenticating') {
         return current;
       }
-      const returnPhase: RestorableAuthPhase = current.phase;
+      const returnPhase: RestorableAuthPhase =
+        current.phase === 'password_recovery' ? current.returnPhaseOnCancel : current.phase;
       return {
         ...current,
         phase: 'authenticating',
+        pendingRecovery: false,
+        returnPhaseOnCancel: returnPhase,
+        error: null,
+      };
+    }
+
+    case 'RECOVERY_LINK_STARTED': {
+      if (current.phase === 'signing_out' || current.phase === 'authenticating') {
+        return current;
+      }
+      const returnPhase: RestorableAuthPhase =
+        current.phase === 'password_recovery' ? current.returnPhaseOnCancel : current.phase;
+      return {
+        ...current,
+        phase: 'authenticating',
+        pendingRecovery: true,
         returnPhaseOnCancel: returnPhase,
         error: null,
       };
@@ -154,9 +184,64 @@ export function transitionAuthState<TSession, TUser>(
         phase: 'authenticated',
         isInitialized: current.isInitialized,
         hasLockedOfflineData: false,
+        pendingRecovery: false,
         returnPhaseOnCancel: 'authenticated',
         session: event.session,
         user: event.user,
+        error: null,
+      };
+    }
+
+    case 'RECOVERY_SESSION_READY': {
+      if (current.phase === 'signing_out') {
+        return current;
+      }
+      return {
+        ...current,
+        phase: 'password_recovery',
+        isInitialized: true,
+        pendingRecovery: false,
+        session: event.session,
+        user: event.user,
+        error: null,
+      };
+    }
+
+    case 'PASSWORD_UPDATED': {
+      if (current.phase === 'signing_out') {
+        return current;
+      }
+      const nextSession = event.session ?? current.session;
+      if (current.phase !== 'password_recovery' && !nextSession) {
+        return current;
+      }
+      return {
+        phase: 'authenticated',
+        isInitialized: true,
+        hasLockedOfflineData: false,
+        pendingRecovery: false,
+        returnPhaseOnCancel: 'authenticated',
+        session: nextSession,
+        user: event.user ?? current.user,
+        error: null,
+      };
+    }
+
+    case 'RECOVERY_CANCELLED': {
+      if (current.phase === 'signing_out') {
+        return current;
+      }
+      const nextPhase: RestorableAuthPhase = current.hasLockedOfflineData
+        ? 'session_expired_locked'
+        : 'unauthenticated';
+      return {
+        ...current,
+        phase: nextPhase,
+        isInitialized: true,
+        pendingRecovery: false,
+        returnPhaseOnCancel: nextPhase,
+        session: null,
+        user: null,
         error: null,
       };
     }
@@ -168,6 +253,7 @@ export function transitionAuthState<TSession, TUser>(
       return {
         ...current,
         phase: 'awaiting_email_confirmation',
+        pendingRecovery: false,
         returnPhaseOnCancel: 'awaiting_email_confirmation',
         session: null,
         user: null,
@@ -183,6 +269,7 @@ export function transitionAuthState<TSession, TUser>(
       return {
         ...current,
         phase: nextPhase,
+        pendingRecovery: false,
         error: event.error,
       };
     }
@@ -194,6 +281,7 @@ export function transitionAuthState<TSession, TUser>(
       return {
         ...current,
         phase: getFailureReturnPhase(current),
+        pendingRecovery: false,
       };
     }
 
@@ -206,6 +294,7 @@ export function transitionAuthState<TSession, TUser>(
         phase: 'signing_out',
         isInitialized: current.isInitialized,
         hasLockedOfflineData: false,
+        pendingRecovery: false,
         returnPhaseOnCancel: 'unauthenticated',
         session: null,
         user: null,
@@ -218,6 +307,7 @@ export function transitionAuthState<TSession, TUser>(
         phase: 'unauthenticated',
         isInitialized: true,
         hasLockedOfflineData: false,
+        pendingRecovery: false,
         returnPhaseOnCancel: 'unauthenticated',
         session: null,
         user: null,
@@ -231,8 +321,61 @@ export function transitionAuthState<TSession, TUser>(
         return current;
       }
 
+      if (event.event === 'PASSWORD_RECOVERY') {
+        if (event.session) {
+          return {
+            ...current,
+            phase: 'password_recovery',
+            isInitialized: true,
+            pendingRecovery: false,
+            session: event.session,
+            user: event.user,
+            error: null,
+          };
+        }
+        return current;
+      }
+
+      if (current.phase === 'password_recovery' || current.pendingRecovery) {
+        if (
+          event.event === 'SIGNED_IN' ||
+          event.event === 'TOKEN_REFRESHED' ||
+          event.event === 'USER_UPDATED'
+        ) {
+          if (event.session) {
+            return {
+              ...current,
+              phase: 'password_recovery',
+              isInitialized: true,
+              pendingRecovery: false,
+              session: event.session,
+              user: event.user,
+            };
+          }
+          return current;
+        }
+
+        if (event.event === 'SIGNED_OUT') {
+          const nextLocked = current.hasLockedOfflineData;
+          const nextPhase: RestorableAuthPhase = nextLocked
+            ? 'session_expired_locked'
+            : 'unauthenticated';
+          return {
+            ...current,
+            phase: nextPhase,
+            isInitialized: true,
+            hasLockedOfflineData: nextLocked,
+            pendingRecovery: false,
+            returnPhaseOnCancel: nextPhase,
+            session: null,
+            user: null,
+            error: null,
+          };
+        }
+      }
+
       if (event.event === 'INITIAL_SESSION') {
-        if (!event.session && current.phase !== 'booting') {
+        if (current.phase !== 'booting') {
           return { ...current, isInitialized: true };
         }
         if (event.session) {
@@ -240,6 +383,7 @@ export function transitionAuthState<TSession, TUser>(
             phase: 'authenticated',
             isInitialized: true,
             hasLockedOfflineData: false,
+            pendingRecovery: false,
             returnPhaseOnCancel: 'authenticated',
             session: event.session,
             user: event.user,
@@ -250,6 +394,7 @@ export function transitionAuthState<TSession, TUser>(
           ...current,
           phase: current.hasLockedOfflineData ? 'session_expired_locked' : 'unauthenticated',
           isInitialized: true,
+          pendingRecovery: false,
           session: null,
           user: null,
         };
@@ -258,14 +403,14 @@ export function transitionAuthState<TSession, TUser>(
       if (
         event.event === 'SIGNED_IN' ||
         event.event === 'TOKEN_REFRESHED' ||
-        event.event === 'USER_UPDATED' ||
-        event.event === 'PASSWORD_RECOVERY'
+        event.event === 'USER_UPDATED'
       ) {
         if (event.session) {
           return {
             phase: 'authenticated',
             isInitialized: true,
             hasLockedOfflineData: false,
+            pendingRecovery: false,
             returnPhaseOnCancel: 'authenticated',
             session: event.session,
             user: event.user,
@@ -285,6 +430,7 @@ export function transitionAuthState<TSession, TUser>(
           phase: nextLocked ? 'session_expired_locked' : 'unauthenticated',
           isInitialized: true,
           hasLockedOfflineData: nextLocked,
+          pendingRecovery: false,
           returnPhaseOnCancel: nextLocked ? 'session_expired_locked' : 'unauthenticated',
           session: null,
           user: null,

@@ -16,7 +16,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from 'react-native';
@@ -26,7 +25,7 @@ import { AppHeader } from '@/components/AppHeader';
 import { RpaChannelsCard } from '@/components/RpaChannelsCard';
 import { SwipeableTabScreen } from '@/components/SwipeableTabScreen';
 import { SyncQueueSheet } from '@/components/SyncQueueSheet';
-import { AppButton, Badge, Chip, Surface } from '@/components/ui/primitives';
+import { AppButton, AppSwitch, Badge, Chip, Surface } from '@/components/ui/primitives';
 import { MaxContentWidth, MIN_TOUCH_TARGET, Radii, Spacing, useAppTheme } from '@/constants/theme';
 import { formatNetworkStatus } from '@/domain/syncPolicy';
 import { haptic } from '@/lib/haptics';
@@ -34,6 +33,7 @@ import {
   isSupabaseConfigured,
   supabaseUrl,
   testarConexaoApi,
+  verificarChaveGemini,
   type TesteConexaoResult,
 } from '@/lib/supabase';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -88,6 +88,8 @@ export default function ConfiguracaoScreen() {
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TesteConexaoResult | null>(null);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<TesteConexaoResult | null>(null);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
 
   const handleLogout = async () => {
@@ -124,9 +126,47 @@ export default function ConfiguracaoScreen() {
     }
   };
 
+  const handleTestAi = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    const result = await verificarChaveGemini();
+    setAiTestResult(result);
+    setTestingAi(false);
+    if (result.success) {
+      haptic.success();
+    } else {
+      haptic.error();
+    }
+  };
+
   const displayHost = supabaseUrl
     ? supabaseUrl.replace(/^https?:\/\//, '')
     : 'Não configurado (.env)';
+
+  const renderProbeResult = (
+    result: TesteConexaoResult,
+    successTitle: string,
+    failureTitle: string
+  ) => {
+    const bg = result.success ? palette.successBg : palette.dangerBg;
+    const fg = result.success ? palette.successText : palette.dangerText;
+    return (
+      <View style={[styles.probeBox, { backgroundColor: bg, borderColor: fg }]}>
+        <View style={styles.probeHeader}>
+          <HugeiconsIcon
+            icon={result.success ? CheckmarkCircle02Icon : Alert02Icon}
+            size={16}
+            color={fg}
+            strokeWidth={2.2}
+          />
+          <Text style={[styles.probeTitle, { color: fg }]}>
+            {result.success ? successTitle : failureTitle} ({result.latencyMs} ms)
+          </Text>
+        </View>
+        <Text style={[styles.probeMsg, { color: fg }]}>{result.message}</Text>
+      </View>
+    );
+  };
 
   return (
     <SwipeableTabScreen currentTab="configuracao" style={{ backgroundColor: palette.background }}>
@@ -141,7 +181,7 @@ export default function ConfiguracaoScreen() {
             },
           ]}
           showsVerticalScrollIndicator={false}>
-          <AppHeader subtitle="Preferências, sincronização offline-first e canais" />
+          <AppHeader />
 
           {/* Perfil do Vendedor */}
           <Surface variant="card" style={styles.card}>
@@ -157,9 +197,6 @@ export default function ConfiguracaoScreen() {
               <View style={styles.flexOne}>
                 <Text numberOfLines={1} style={[styles.cardTitle, { color: palette.text }]}>
                   {user?.email || 'Vendedor Conectado'}
-                </Text>
-                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-                  Isolamento local SQLite + RLS ativo
                 </Text>
               </View>
               <Badge label="Ativo" tone="success" />
@@ -261,9 +298,7 @@ export default function ConfiguracaoScreen() {
                 color={palette.primary}
                 strokeWidth={2.1}
               />
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                Aparência (Botânico Pastel)
-              </Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>Aparência</Text>
             </View>
 
             <View style={styles.chipRow}>
@@ -282,18 +317,11 @@ export default function ConfiguracaoScreen() {
                 <Text style={[styles.switchTitle, { color: palette.text }]}>
                   Reduzir Animações
                 </Text>
-                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-                  Desativa springs e transições laterais
-                </Text>
               </View>
-              <Switch
+              <AppSwitch
                 value={reduceMotion}
-                onValueChange={(val) => {
-                  haptic.selection();
-                  setReduceMotion(val);
-                }}
-                trackColor={{ false: palette.border, true: palette.primary }}
-                thumbColor={palette.surface}
+                onValueChange={setReduceMotion}
+                accessibilityLabel="Reduzir Animações"
               />
             </View>
           </Surface>
@@ -307,14 +335,10 @@ export default function ConfiguracaoScreen() {
                 color={palette.primary}
                 strokeWidth={2.1}
               />
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                Criação de Anúncios & IA
-              </Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>Anúncios & IA</Text>
             </View>
 
-            <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-              Tom de voz enviado ao Gemini 3.5 Flash-Lite:
-            </Text>
+            <Text style={[styles.cardSub, { color: palette.textMuted }]}>Tom dos anúncios:</Text>
 
             <View style={styles.chipRow}>
               {VOICE_TONES.map((tom) => (
@@ -330,28 +354,44 @@ export default function ConfiguracaoScreen() {
             <View style={[styles.switchRow, { borderTopColor: palette.borderSubtle }]}>
               <View style={styles.flexOne}>
                 <Text style={[styles.switchTitle, { color: palette.text }]}>
-                  Sugestão de Preço de Mercado
+                  Sugestão de Preço
                 </Text>
                 <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-                  Exibir régua C2C e depreciação por condição
+                  Mostrar faixa recomendada por condição
                 </Text>
               </View>
-              <Switch
+              <AppSwitch
                 value={sugestaoPreco}
-                onValueChange={(val) => {
-                  haptic.selection();
-                  setSugestaoPreco(val);
-                }}
-                trackColor={{ false: palette.border, true: palette.primary }}
-                thumbColor={palette.surface}
+                onValueChange={setSugestaoPreco}
+                accessibilityLabel="Sugestão de Preço"
               />
             </View>
+
+            <AppButton
+              label={testingAi ? 'Verificando IA…' : 'Testar IA'}
+              variant="lavender"
+              compact
+              loading={testingAi}
+              icon={
+                <HugeiconsIcon
+                  icon={SparklesIcon}
+                  size={18}
+                  color={palette.onPastelLavender}
+                  strokeWidth={2.2}
+                />
+              }
+              onPress={handleTestAi}
+            />
+
+            {aiTestResult
+              ? renderProbeResult(aiTestResult, 'IA Operacional', 'Falha na Chave Gemini')
+              : null}
           </Surface>
 
           {/* Canais de Venda Integrados & Coleta Dinâmica de Sessão */}
           <RpaChannelsCard />
 
-          {/* Diagnóstico Supabase Cloud */}
+          {/* Conexão com a Nuvem */}
           <Surface variant="card" style={styles.card}>
             <View style={styles.sectionHeaderBetween}>
               <View style={styles.sectionHeader}>
@@ -361,7 +401,7 @@ export default function ConfiguracaoScreen() {
                   color={palette.primary}
                   strokeWidth={2.1}
                 />
-                <Text style={[styles.cardTitle, { color: palette.text }]}>Supabase Cloud</Text>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>Conexão com a Nuvem</Text>
               </View>
               <Badge
                 label={isSupabaseConfigured ? 'Configurado' : 'Pendente'}
@@ -369,19 +409,14 @@ export default function ConfiguracaoScreen() {
               />
             </View>
 
-            <View
-              style={[
-                styles.endpointBox,
-                { backgroundColor: palette.surfaceSubtle, borderColor: palette.border },
-              ]}>
-              <Text style={[styles.endpointLabel, { color: palette.textMuted }]}>Endpoint Ativo</Text>
-              <Text style={[styles.endpointValue, { color: palette.text }]} selectable>
-                {displayHost}
+            {!isSupabaseConfigured ? (
+              <Text style={[styles.cardSub, { color: palette.warningText }]}>
+                Credenciais pendentes no ambiente ({displayHost}).
               </Text>
-            </View>
+            ) : null}
 
             <AppButton
-              label={testing ? 'Testando Conexão…' : 'Testar Conexão Cloud'}
+              label={testing ? 'Testando…' : 'Testar Conexão'}
               variant="primary"
               compact
               loading={testing}
@@ -396,45 +431,12 @@ export default function ConfiguracaoScreen() {
               onPress={handleTest}
             />
 
-            {testResult ? (
-              <View
-                style={[
-                  styles.probeBox,
-                  {
-                    backgroundColor: testResult.success ? palette.successBg : palette.dangerBg,
-                    borderColor: testResult.success ? palette.successText : palette.dangerText,
-                  },
-                ]}>
-                <View style={styles.probeHeader}>
-                  <HugeiconsIcon
-                    icon={testResult.success ? CheckmarkCircle02Icon : Alert02Icon}
-                    size={16}
-                    color={testResult.success ? palette.successText : palette.dangerText}
-                    strokeWidth={2.2}
-                  />
-                  <Text
-                    style={[
-                      styles.probeTitle,
-                      { color: testResult.success ? palette.successText : palette.dangerText },
-                    ]}>
-                    {testResult.success ? 'Conexão Estabelecida' : 'Falha na Conexão'} (
-                    {testResult.latencyMs} ms)
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    styles.probeMsg,
-                    { color: testResult.success ? palette.successText : palette.dangerText },
-                  ]}>
-                  {testResult.message}
-                </Text>
-              </View>
-            ) : null}
+            {testResult
+              ? renderProbeResult(testResult, 'Conexão Estabelecida', 'Falha na Conexão')
+              : null}
           </Surface>
 
-          <Text style={[styles.versionFooter, { color: palette.textMuted }]}>
-            posta.ai v2.0 • Expo Limpo + SQLite WAL + Botânico Pastel
-          </Text>
+          <Text style={[styles.versionFooter, { color: palette.textMuted }]}>posta.ai v2.0</Text>
         </ScrollView>
 
         <SyncQueueSheet visible={isQueueOpen} onClose={() => setIsQueueOpen(false)} />

@@ -22,6 +22,7 @@ export interface AuthState {
   session: Session | null;
   isInitialized: boolean;
   isLoading: boolean;
+  isPasswordActionPending: boolean;
   /** True quando o refresh token expirou involuntariamente (preserva SQLite local para re-login) */
   sessionExpiredLocked: boolean;
   error: string | null;
@@ -33,6 +34,13 @@ export interface AuthState {
     email: string,
     password: string
   ) => Promise<{ success: boolean; requiresEmailConfirmation?: boolean; error?: string }>;
+  requestPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  verifyRecoveryOtp: (
+    email: string,
+    token: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  updatePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
+  cancelPasswordRecovery: () => Promise<void>;
   signOut: () => Promise<void>;
   handleDeepLink: (url: string) => Promise<{ success: boolean; error?: string }>;
   clearError: () => void;
@@ -101,6 +109,38 @@ export function traduzirErroAuth(err: unknown): string {
   }
 
   if (
+    msg.includes('same_password') ||
+    msg.includes('different from the old password') ||
+    msg.includes('should be different from the old')
+  ) {
+    return 'A nova senha deve ser diferente da senha atual.';
+  }
+
+  if (
+    msg.includes('token has expired or is invalid') ||
+    (msg.includes('invalid') && (msg.includes('otp') || msg.includes('token')))
+  ) {
+    return 'Código inválido ou expirado. Confira os dígitos ou solicite um novo código.';
+  }
+
+  if (
+    msg.includes('otp_expired') ||
+    msg.includes('token has expired') ||
+    msg.includes('email link is invalid or has expired') ||
+    msg.includes('access_denied')
+  ) {
+    return 'Este link de recuperação expirou ou já foi utilizado. Solicite um novo link.';
+  }
+
+  if (msg.includes('auth session missing') || msg.includes('session missing')) {
+    return 'Sessão de recuperação inválida ou expirada. Solicite um novo link de recuperação.';
+  }
+
+  if (msg.includes('code verifier') || msg.includes('pkce')) {
+    return 'Abra o link de recuperação no mesmo aparelho onde você solicitou a troca de senha, ou solicite um novo link.';
+  }
+
+  if (
     rawMsg.includes('HTTP ') ||
     rawMsg.includes('Cloudflare') ||
     rawMsg.includes('Portal Cativo') ||
@@ -127,6 +167,11 @@ export function traduzirErroAuth(err: unknown): string {
   return rawMsg || 'Falha na autenticação. Tente novamente.';
 }
 
+function firstQueryParam(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return typeof value === 'string' ? value : undefined;
+}
+
 export const useAuthStore = create<AuthState>((set, get) => {
   const dispatch = (event: AuthMachineEvent<Session, User>) => {
     machineState = transitionAuthState(machineState, event);
@@ -136,6 +181,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   return {
     ...projectMachineToStore(machineState),
+    isPasswordActionPending: false,
 
     initAuth: async () => {
       const currentGen = ++initGeneration;
@@ -289,6 +335,142 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
     },
 
+    requestPasswordReset: async (email) => {
+      if (get().isPasswordActionPending || machineState.phase === 'signing_out') {
+        return { success: false, error: 'Aguarde a operação em andamento.' };
+      }
+
+      if (!isSupabaseConfigured) {
+        const msg = 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
+        return { success: false, error: msg };
+      }
+
+      set({ isPasswordActionPending: true });
+      try {
+        const redirectTo = createURL('/redefinir-senha');
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo,
+        });
+
+        if (error) {
+          return { success: false, error: traduzirErroAuth(error) };
+        }
+
+        return { success: true };
+      } catch (err) {
+        return { success: false, error: traduzirErroAuth(err) };
+      } finally {
+        set({ isPasswordActionPending: false });
+      }
+    },
+
+    verifyRecoveryOtp: async (email, token) => {
+      if (
+        get().isPasswordActionPending ||
+        machineState.phase === 'signing_out' ||
+        machineState.phase === 'authenticating'
+      ) {
+        return { success: false, error: 'Aguarde a verificação em andamento.' };
+      }
+
+      if (!isSupabaseConfigured) {
+        return {
+          success: false,
+          error: 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.',
+        };
+      }
+
+      const normalizedToken = token.replace(/\D/g, '');
+      if (normalizedToken.length < 6 || normalizedToken.length > 8) {
+        return {
+          success: false,
+          error: 'Informe o código numérico de 6 a 8 dígitos enviado ao seu e-mail.',
+        };
+      }
+
+      set({ isPasswordActionPending: true });
+      dispatch({ type: 'RECOVERY_LINK_STARTED' });
+
+      try {
+        const { data, error } = await supabase.auth.verifyOtp({
+          email: email.trim(),
+          token: normalizedToken,
+          type: 'recovery',
+        });
+
+        if (error || !data.session) {
+          const friendlyError = traduzirErroAuth(
+            error ?? 'Código inválido ou expirado. Solicite um novo código.'
+          );
+          dispatch({ type: 'AUTH_FAILED', error: friendlyError });
+          return { success: false, error: friendlyError };
+        }
+
+        dispatch({
+          type: 'RECOVERY_SESSION_READY',
+          session: data.session,
+          user: data.session.user ?? data.user ?? null,
+        });
+        return { success: true };
+      } catch (err) {
+        const msg = traduzirErroAuth(err);
+        dispatch({ type: 'AUTH_FAILED', error: msg });
+        return { success: false, error: msg };
+      } finally {
+        set({ isPasswordActionPending: false });
+      }
+    },
+
+    updatePassword: async (newPassword) => {
+      if (get().isPasswordActionPending) {
+        return { success: false, error: 'Aguarde a atualização da senha.' };
+      }
+
+      if (machineState.phase !== 'password_recovery' || !machineState.session) {
+        return {
+          success: false,
+          error: 'Sessão de recuperação inválida ou expirada. Solicite um novo link.',
+        };
+      }
+
+      set({ isPasswordActionPending: true });
+      try {
+        const { data, error } = await supabase.auth.updateUser({
+          password: newPassword,
+        });
+
+        if (error) {
+          return { success: false, error: traduzirErroAuth(error) };
+        }
+
+        dispatch({
+          type: 'PASSWORD_UPDATED',
+          session: machineState.session,
+          user: data.user ?? machineState.user,
+        });
+        return { success: true };
+      } catch (err) {
+        return { success: false, error: traduzirErroAuth(err) };
+      } finally {
+        set({ isPasswordActionPending: false });
+      }
+    },
+
+    cancelPasswordRecovery: async () => {
+      if (machineState.phase !== 'password_recovery' && !machineState.pendingRecovery) {
+        return;
+      }
+
+      try {
+        // Encerra apenas a sessão temporária local, sem executar `runAppLogoutPurge` (protege SQLite offline)
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignora erro local e garante saída segura da tela de recuperação
+      } finally {
+        dispatch({ type: 'RECOVERY_CANCELLED' });
+      }
+    },
+
     signOut: async () => {
       if (machineState.phase === 'signing_out') {
         return;
@@ -318,49 +500,86 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return { success: false };
       }
 
-      const isAuthLink =
-        url.includes('#access_token=') ||
-        url.includes('?code=') ||
-        url.includes('&code=') ||
-        url.includes('token_hash=');
+      const hashIndex = url.indexOf('#');
+      const hashPart = hashIndex >= 0 ? url.substring(hashIndex + 1) : '';
+      const hashParams = new URLSearchParams(hashPart);
+      const parsed = parse(url);
+      const queryParams = parsed.queryParams;
+
+      const linkError =
+        hashParams.get('error_code') ||
+        firstQueryParam(queryParams?.error_code) ||
+        hashParams.get('error_description') ||
+        firstQueryParam(queryParams?.error_description) ||
+        hashParams.get('error') ||
+        firstQueryParam(queryParams?.error);
+
+      if (linkError) {
+        const friendlyError = traduzirErroAuth(linkError);
+        dispatch({ type: 'AUTH_FAILED', error: friendlyError });
+        return { success: false, error: friendlyError };
+      }
+
+      const access_token = hashParams.get('access_token');
+      const refresh_token = hashParams.get('refresh_token');
+      const code = firstQueryParam(queryParams?.code);
+      const token_hash = firstQueryParam(queryParams?.token_hash);
+      const queryType = firstQueryParam(queryParams?.type);
+      const hashType = hashParams.get('type');
+
+      const isAuthLink = Boolean(
+        (access_token && refresh_token) || code || token_hash
+      );
 
       if (!isAuthLink) {
         return { success: false };
       }
 
-      dispatch({ type: 'AUTH_STARTED' });
+      const isRecoveryHint =
+        hashType === 'recovery' ||
+        queryType === 'recovery' ||
+        url.includes('/redefinir-senha');
+
+      dispatch({ type: isRecoveryHint ? 'RECOVERY_LINK_STARTED' : 'AUTH_STARTED' });
+
+      const finishAuthSuccess = (
+        nextSession: Session,
+        nextUser: User | null,
+        isRecoveryFlow: boolean
+      ) => {
+        if (isRecoveryFlow || machineState.phase === 'password_recovery') {
+          dispatch({
+            type: 'RECOVERY_SESSION_READY',
+            session: nextSession,
+            user: nextUser,
+          });
+        } else {
+          dispatch({
+            type: 'AUTH_SUCCEEDED',
+            session: nextSession,
+            user: nextUser,
+          });
+        }
+      };
 
       try {
-        if (url.includes('#')) {
-          const hashPart = url.substring(url.indexOf('#') + 1);
-          const params = new URLSearchParams(hashPart);
-          const access_token = params.get('access_token');
-          const refresh_token = params.get('refresh_token');
+        if (access_token && refresh_token) {
+          const { data, error } = await supabase.auth.setSession({
+            access_token,
+            refresh_token,
+          });
 
-          if (access_token && refresh_token) {
-            const { data, error } = await supabase.auth.setSession({
-              access_token,
-              refresh_token,
-            });
-
-            if (error || !data.session) {
-              const friendlyError = traduzirErroAuth(error ?? 'Link de sessão inválido.');
-              dispatch({ type: 'AUTH_FAILED', error: friendlyError });
-              return { success: false, error: friendlyError };
-            }
-
-            dispatch({
-              type: 'AUTH_SUCCEEDED',
-              session: data.session,
-              user: data.session.user ?? data.user ?? null,
-            });
-            return { success: true };
+          if (error || !data.session) {
+            const friendlyError = traduzirErroAuth(error ?? 'Link de sessão inválido.');
+            dispatch({ type: 'AUTH_FAILED', error: friendlyError });
+            return { success: false, error: friendlyError };
           }
+
+          finishAuthSuccess(data.session, data.session.user ?? data.user ?? null, isRecoveryHint);
+          return { success: true };
         }
 
-        const parsed = parse(url);
-        const code = parsed.queryParams?.code;
-        if (typeof code === 'string') {
+        if (code) {
           const { data, error } = await supabase.auth.exchangeCodeForSession(code);
           if (error || !data.session) {
             const friendlyError = traduzirErroAuth(error ?? 'Código de autenticação inválido.');
@@ -368,20 +587,22 @@ export const useAuthStore = create<AuthState>((set, get) => {
             return { success: false, error: friendlyError };
           }
 
-          dispatch({
-            type: 'AUTH_SUCCEEDED',
-            session: data.session,
-            user: data.session.user ?? data.user ?? null,
-          });
+          const redirectType = (data as { redirectType?: string }).redirectType;
+          finishAuthSuccess(
+            data.session,
+            data.session.user ?? data.user ?? null,
+            isRecoveryHint || redirectType === 'recovery'
+          );
           return { success: true };
         }
 
-        const token_hash = parsed.queryParams?.token_hash;
-        const type = parsed.queryParams?.type;
-        if (typeof token_hash === 'string') {
+        if (token_hash) {
+          const otpType =
+            (queryType as 'email' | 'signup' | 'recovery' | 'invite' | 'magiclink') ||
+            (isRecoveryHint ? 'recovery' : 'email');
           const { data, error } = await supabase.auth.verifyOtp({
             token_hash,
-            type: (type as 'email' | 'signup' | 'recovery' | 'invite' | 'magiclink') || 'email',
+            type: otpType,
           });
 
           if (error || !data.session) {
@@ -390,11 +611,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
             return { success: false, error: friendlyError };
           }
 
-          dispatch({
-            type: 'AUTH_SUCCEEDED',
-            session: data.session,
-            user: data.session.user ?? data.user ?? null,
-          });
+          finishAuthSuccess(
+            data.session,
+            data.session.user ?? data.user ?? null,
+            isRecoveryHint || otpType === 'recovery'
+          );
           return { success: true };
         }
 

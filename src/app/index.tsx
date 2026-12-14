@@ -3,15 +3,20 @@ import { useAuthStore } from '@/store/useAuthStore';
 
 export default function Index() {
   const isInitialized = useAuthStore((state) => state.isInitialized);
+  const authPhase = useAuthStore((state) => state.authPhase);
   const session = useAuthStore((state) => state.session);
 
   if (!isInitialized) {
     return null;
   }
 
-  if (!session) {
-    return <Redirect href="/(auth)/login" />;
+  if (authPhase === 'password_recovery') {
+    return <Redirect href="/(auth)/redefinir-senha" />;
   }
 
-  return <Redirect href="/(tabs)/captura" />;
+  if (authPhase === 'authenticated' && session) {
+    return <Redirect href="/(tabs)/captura" />;
+  }
+
+  return <Redirect href="/(auth)/login" />;
 }
