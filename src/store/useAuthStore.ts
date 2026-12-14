@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import type { Session, User } from '@supabase/supabase-js';
-import { createURL, parse } from 'expo-linking';
+import { createURL } from 'expo-linking';
 
 import { getCatalogSyncService } from '@/data/catalogService';
 import { runAppLogoutPurge } from '@/data/localPurge';
+import { parseAuthDeepLink } from '@/domain/authDeepLink';
+import { traduzirErroAuth } from '@/domain/authErrors';
 import {
   createInitialAuthMachineState,
   deriveAuthFlags,
@@ -16,6 +18,8 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useDraftStore } from './useDraftStore';
 import { useProductStore } from './useProductStore';
 
+export { traduzirErroAuth };
+
 export interface AuthState {
   authPhase: AuthPhase;
   user: User | null;
@@ -23,7 +27,6 @@ export interface AuthState {
   isInitialized: boolean;
   isLoading: boolean;
   isPasswordActionPending: boolean;
-  /** True quando o refresh token expirou involuntariamente (preserva SQLite local para re-login) */
   sessionExpiredLocked: boolean;
   error: string | null;
 
@@ -46,6 +49,9 @@ export interface AuthState {
   clearError: () => void;
 }
 
+const SUPABASE_MISSING_MSG =
+  'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
+
 let authSubscriptionCleanup: (() => void) | null = null;
 let initGeneration = 0;
 let machineState: AuthMachineState<Session, User> = createInitialAuthMachineState<Session, User>();
@@ -63,120 +69,36 @@ function projectMachineToStore(state: AuthMachineState<Session, User>) {
   };
 }
 
-/**
- * Tradutor e sanitizador defensivo de mensagens de erro de autenticação.
- */
-export function traduzirErroAuth(err: unknown): string {
-  if (!err) return 'Ocorreu um erro inesperado. Tente novamente.';
-
-  const errObj = err as { message?: string; msg?: string; error_description?: string };
-  const rawMsg =
-    typeof err === 'string'
-      ? err
-      : errObj?.message || errObj?.msg || errObj?.error_description || '';
-  const msg = rawMsg.toLowerCase();
-
-  if (
-    msg.includes('rate limit') ||
-    msg.includes('over_email_send_rate_limit') ||
-    msg.includes('too many requests')
-  ) {
-    return 'Limite de envio de e-mails atingido temporariamente no Supabase. Aguarde alguns minutos ou confirme o usuário pelo painel.';
-  }
-
-  if (msg.includes('email not confirmed') || msg.includes('email_not_confirmed')) {
-    return 'E-mail ainda não confirmado. Verifique sua caixa de entrada (ou spam) para ativar a conta antes de entrar.';
-  }
-
-  if (
-    msg.includes('invalid login credentials') ||
-    msg.includes('invalid credentials') ||
-    msg.includes('invalid_grant')
-  ) {
-    return 'E-mail ou senha incorretos. Verifique os dados digitados.';
-  }
-
-  if (
-    msg.includes('user already registered') ||
-    msg.includes('already exists') ||
-    msg.includes('email_exists')
-  ) {
-    return 'Este e-mail já está cadastrado. Toque em "Entrar" abaixo para acessar sua conta.';
-  }
-
-  if (msg.includes('password should be at least')) {
-    return 'A senha deve conter no mínimo 6 caracteres.';
-  }
-
-  if (
-    msg.includes('same_password') ||
-    msg.includes('different from the old password') ||
-    msg.includes('should be different from the old')
-  ) {
-    return 'A nova senha deve ser diferente da senha atual.';
-  }
-
-  if (
-    msg.includes('token has expired or is invalid') ||
-    (msg.includes('invalid') && (msg.includes('otp') || msg.includes('token')))
-  ) {
-    return 'Código inválido ou expirado. Confira os dígitos ou solicite um novo código.';
-  }
-
-  if (
-    msg.includes('otp_expired') ||
-    msg.includes('token has expired') ||
-    msg.includes('email link is invalid or has expired') ||
-    msg.includes('access_denied')
-  ) {
-    return 'Este link de recuperação expirou ou já foi utilizado. Solicite um novo link.';
-  }
-
-  if (msg.includes('auth session missing') || msg.includes('session missing')) {
-    return 'Sessão de recuperação inválida ou expirada. Solicite um novo link de recuperação.';
-  }
-
-  if (msg.includes('code verifier') || msg.includes('pkce')) {
-    return 'Abra o link de recuperação no mesmo aparelho onde você solicitou a troca de senha, ou solicite um novo link.';
-  }
-
-  if (
-    rawMsg.includes('HTTP ') ||
-    rawMsg.includes('Cloudflare') ||
-    rawMsg.includes('Portal Cativo') ||
-    rawMsg.includes('Acesso bloqueado') ||
-    rawMsg.includes('Rede Wi-Fi interceptou') ||
-    rawMsg.includes('dados móveis') ||
-    rawMsg.includes('Tempo limite excedido')
-  ) {
-    return rawMsg;
-  }
-
-  if (
-    msg.includes('unexpected character') ||
-    msg.includes('json parse error') ||
-    msg.includes('syntaxerror')
-  ) {
-    return 'Instabilidade temporária no servidor ou na conexão de rede. Verifique sua internet e tente novamente.';
-  }
-
-  if (msg.includes('network request failed') || msg.includes('failed to fetch')) {
-    return 'Falha de conexão com a internet. Verifique sua rede e tente novamente.';
-  }
-
-  return rawMsg || 'Falha na autenticação. Tente novamente.';
-}
-
-function firstQueryParam(value: string | string[] | undefined): string | undefined {
-  if (Array.isArray(value)) return value[0];
-  return typeof value === 'string' ? value : undefined;
-}
-
 export const useAuthStore = create<AuthState>((set, get) => {
   const dispatch = (event: AuthMachineEvent<Session, User>) => {
     machineState = transitionAuthState(machineState, event);
     set(projectMachineToStore(machineState));
     return machineState;
+  };
+
+  const guardAuthEntry = (): { ok: true } | { ok: false; error: string } => {
+    if (machineState.phase === 'signing_out' || machineState.phase === 'authenticating') {
+      return { ok: false, error: 'Aguarde a operação de autenticação em andamento.' };
+    }
+    if (!isSupabaseConfigured) {
+      dispatch({ type: 'AUTH_FAILED', error: SUPABASE_MISSING_MSG });
+      return { ok: false, error: SUPABASE_MISSING_MSG };
+    }
+    return { ok: true };
+  };
+
+  const finishRecoveryOrSession = (
+    nextSession: Session,
+    nextUser: User | null,
+    isRecoveryFlow: boolean
+  ) => {
+    dispatch({
+      type: isRecoveryFlow || machineState.phase === 'password_recovery'
+        ? 'RECOVERY_SESSION_READY'
+        : 'AUTH_SUCCEEDED',
+      session: nextSession,
+      user: nextUser,
+    });
   };
 
   return {
@@ -202,19 +124,15 @@ export const useAuthStore = create<AuthState>((set, get) => {
           error,
         } = await supabase.auth.getSession();
 
-        if (currentGen !== initGeneration) {
-          return () => {};
-        }
+        if (currentGen !== initGeneration) return () => {};
 
-        if (!error && session) {
-          dispatch({ type: 'BOOT_RESOLVED', session, user: session.user });
-        } else {
-          dispatch({ type: 'BOOT_RESOLVED', session: null, user: null });
-        }
+        dispatch({
+          type: 'BOOT_RESOLVED',
+          session: !error && session ? session : null,
+          user: !error && session ? session.user : null,
+        });
       } catch {
-        if (currentGen !== initGeneration) {
-          return () => {};
-        }
+        if (currentGen !== initGeneration) return () => {};
         dispatch({ type: 'BOOT_RESOLVED', session: null, user: null });
       }
 
@@ -249,15 +167,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     signInWithEmail: async (email, password) => {
-      if (machineState.phase === 'signing_out' || machineState.phase === 'authenticating') {
-        return { success: false, error: 'Aguarde a operação de autenticação em andamento.' };
-      }
-
-      if (!isSupabaseConfigured) {
-        const msg = 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
-        dispatch({ type: 'AUTH_FAILED', error: msg });
-        return { success: false, error: msg };
-      }
+      const gate = guardAuthEntry();
+      if (!gate.ok) return { success: false, error: gate.error };
 
       dispatch({ type: 'AUTH_STARTED' });
 
@@ -273,11 +184,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           return { success: false, error: friendlyError };
         }
 
-        dispatch({
-          type: 'AUTH_SUCCEEDED',
-          session: data.session,
-          user: data.user,
-        });
+        dispatch({ type: 'AUTH_SUCCEEDED', session: data.session, user: data.user });
         return { success: true };
       } catch (err) {
         const msg = traduzirErroAuth(err);
@@ -287,27 +194,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     signUpWithEmail: async (email, password) => {
-      if (machineState.phase === 'signing_out' || machineState.phase === 'authenticating') {
-        return { success: false, error: 'Aguarde a operação de autenticação em andamento.' };
-      }
-
-      if (!isSupabaseConfigured) {
-        const msg = 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
-        dispatch({ type: 'AUTH_FAILED', error: msg });
-        return { success: false, error: msg };
-      }
+      const gate = guardAuthEntry();
+      if (!gate.ok) return { success: false, error: gate.error };
 
       dispatch({ type: 'AUTH_STARTED' });
 
       try {
         const redirectUrl = createURL('/') || 'postaaiapp://';
-
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: {
-            emailRedirectTo: redirectUrl,
-          },
+          options: { emailRedirectTo: redirectUrl },
         });
 
         if (error) {
@@ -321,12 +218,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           return { success: true, requiresEmailConfirmation: true };
         }
 
-        dispatch({
-          type: 'AUTH_SUCCEEDED',
-          session: data.session,
-          user: data.user,
-        });
-
+        dispatch({ type: 'AUTH_SUCCEEDED', session: data.session, user: data.user });
         return { success: true, requiresEmailConfirmation: false };
       } catch (err) {
         const msg = traduzirErroAuth(err);
@@ -339,23 +231,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (get().isPasswordActionPending || machineState.phase === 'signing_out') {
         return { success: false, error: 'Aguarde a operação em andamento.' };
       }
-
       if (!isSupabaseConfigured) {
-        const msg = 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
-        return { success: false, error: msg };
+        return { success: false, error: SUPABASE_MISSING_MSG };
       }
 
       set({ isPasswordActionPending: true });
       try {
         const redirectTo = createURL('/redefinir-senha');
-        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo,
-        });
-
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
         if (error) {
           return { success: false, error: traduzirErroAuth(error) };
         }
-
         return { success: true };
       } catch (err) {
         return { success: false, error: traduzirErroAuth(err) };
@@ -372,12 +258,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
       ) {
         return { success: false, error: 'Aguarde a verificação em andamento.' };
       }
-
       if (!isSupabaseConfigured) {
-        return {
-          success: false,
-          error: 'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.',
-        };
+        return { success: false, error: SUPABASE_MISSING_MSG };
       }
 
       const normalizedToken = token.replace(/\D/g, '');
@@ -425,7 +307,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (get().isPasswordActionPending) {
         return { success: false, error: 'Aguarde a atualização da senha.' };
       }
-
       if (machineState.phase !== 'password_recovery' || !machineState.session) {
         return {
           success: false,
@@ -435,14 +316,10 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
       set({ isPasswordActionPending: true });
       try {
-        const { data, error } = await supabase.auth.updateUser({
-          password: newPassword,
-        });
-
+        const { data, error } = await supabase.auth.updateUser({ password: newPassword });
         if (error) {
           return { success: false, error: traduzirErroAuth(error) };
         }
-
         dispatch({
           type: 'PASSWORD_UPDATED',
           session: machineState.session,
@@ -460,9 +337,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (machineState.phase !== 'password_recovery' && !machineState.pendingRecovery) {
         return;
       }
-
       try {
-        // Encerra apenas a sessão temporária local, sem executar `runAppLogoutPurge` (protege SQLite offline)
         await supabase.auth.signOut({ scope: 'local' });
       } catch {
         // Ignora erro local e garante saída segura da tela de recuperação
@@ -472,10 +347,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     signOut: async () => {
-      if (machineState.phase === 'signing_out') {
-        return;
-      }
-
+      if (machineState.phase === 'signing_out') return;
       dispatch({ type: 'SIGN_OUT_STARTED' });
       try {
         await supabase.auth.signOut();
@@ -500,128 +372,68 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return { success: false };
       }
 
-      const hashIndex = url.indexOf('#');
-      const hashPart = hashIndex >= 0 ? url.substring(hashIndex + 1) : '';
-      const hashParams = new URLSearchParams(hashPart);
-      const parsed = parse(url);
-      const queryParams = parsed.queryParams;
-
-      const linkError =
-        hashParams.get('error_code') ||
-        firstQueryParam(queryParams?.error_code) ||
-        hashParams.get('error_description') ||
-        firstQueryParam(queryParams?.error_description) ||
-        hashParams.get('error') ||
-        firstQueryParam(queryParams?.error);
-
-      if (linkError) {
-        const friendlyError = traduzirErroAuth(linkError);
+      const parsed = parseAuthDeepLink(url);
+      if (parsed.kind === 'ignored') {
+        return { success: false };
+      }
+      if (parsed.kind === 'error') {
+        const friendlyError = traduzirErroAuth(parsed.rawError);
         dispatch({ type: 'AUTH_FAILED', error: friendlyError });
         return { success: false, error: friendlyError };
       }
 
-      const access_token = hashParams.get('access_token');
-      const refresh_token = hashParams.get('refresh_token');
-      const code = firstQueryParam(queryParams?.code);
-      const token_hash = firstQueryParam(queryParams?.token_hash);
-      const queryType = firstQueryParam(queryParams?.type);
-      const hashType = hashParams.get('type');
-
-      const isAuthLink = Boolean(
-        (access_token && refresh_token) || code || token_hash
-      );
-
-      if (!isAuthLink) {
-        return { success: false };
-      }
-
-      const isRecoveryHint =
-        hashType === 'recovery' ||
-        queryType === 'recovery' ||
-        url.includes('/redefinir-senha');
-
-      dispatch({ type: isRecoveryHint ? 'RECOVERY_LINK_STARTED' : 'AUTH_STARTED' });
-
-      const finishAuthSuccess = (
-        nextSession: Session,
-        nextUser: User | null,
-        isRecoveryFlow: boolean
-      ) => {
-        if (isRecoveryFlow || machineState.phase === 'password_recovery') {
-          dispatch({
-            type: 'RECOVERY_SESSION_READY',
-            session: nextSession,
-            user: nextUser,
-          });
-        } else {
-          dispatch({
-            type: 'AUTH_SUCCEEDED',
-            session: nextSession,
-            user: nextUser,
-          });
-        }
-      };
+      dispatch({ type: parsed.isRecovery ? 'RECOVERY_LINK_STARTED' : 'AUTH_STARTED' });
 
       try {
-        if (access_token && refresh_token) {
+        if (parsed.kind === 'session_tokens') {
           const { data, error } = await supabase.auth.setSession({
-            access_token,
-            refresh_token,
+            access_token: parsed.accessToken,
+            refresh_token: parsed.refreshToken,
           });
-
           if (error || !data.session) {
             const friendlyError = traduzirErroAuth(error ?? 'Link de sessão inválido.');
             dispatch({ type: 'AUTH_FAILED', error: friendlyError });
             return { success: false, error: friendlyError };
           }
-
-          finishAuthSuccess(data.session, data.session.user ?? data.user ?? null, isRecoveryHint);
+          finishRecoveryOrSession(
+            data.session,
+            data.session.user ?? data.user ?? null,
+            parsed.isRecovery
+          );
           return { success: true };
         }
 
-        if (code) {
-          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+        if (parsed.kind === 'pkce_code') {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(parsed.code);
           if (error || !data.session) {
             const friendlyError = traduzirErroAuth(error ?? 'Código de autenticação inválido.');
             dispatch({ type: 'AUTH_FAILED', error: friendlyError });
             return { success: false, error: friendlyError };
           }
-
           const redirectType = (data as { redirectType?: string }).redirectType;
-          finishAuthSuccess(
+          finishRecoveryOrSession(
             data.session,
             data.session.user ?? data.user ?? null,
-            isRecoveryHint || redirectType === 'recovery'
+            parsed.isRecovery || redirectType === 'recovery'
           );
           return { success: true };
         }
 
-        if (token_hash) {
-          const otpType =
-            (queryType as 'email' | 'signup' | 'recovery' | 'invite' | 'magiclink') ||
-            (isRecoveryHint ? 'recovery' : 'email');
-          const { data, error } = await supabase.auth.verifyOtp({
-            token_hash,
-            type: otpType,
-          });
-
-          if (error || !data.session) {
-            const friendlyError = traduzirErroAuth(error ?? 'Token de confirmação inválido.');
-            dispatch({ type: 'AUTH_FAILED', error: friendlyError });
-            return { success: false, error: friendlyError };
-          }
-
-          finishAuthSuccess(
-            data.session,
-            data.session.user ?? data.user ?? null,
-            isRecoveryHint || otpType === 'recovery'
-          );
-          return { success: true };
+        const { data, error } = await supabase.auth.verifyOtp({
+          token_hash: parsed.tokenHash,
+          type: parsed.otpType,
+        });
+        if (error || !data.session) {
+          const friendlyError = traduzirErroAuth(error ?? 'Token de confirmação inválido.');
+          dispatch({ type: 'AUTH_FAILED', error: friendlyError });
+          return { success: false, error: friendlyError };
         }
-
-        // Fallthrough (ex.: #access_token sem refresh_token) restaura fase anterior sem travar
-        dispatch({ type: 'AUTH_CANCELLED' });
-        return { success: false };
+        finishRecoveryOrSession(
+          data.session,
+          data.session.user ?? data.user ?? null,
+          parsed.isRecovery
+        );
+        return { success: true };
       } catch (err) {
         const msg = traduzirErroAuth(err);
         dispatch({ type: 'AUTH_FAILED', error: msg });

@@ -222,6 +222,16 @@ export function deriveSyncBannerState(input: SyncBannerInput): SyncBannerState {
   return { kind: 'hidden' };
 }
 
+export function areSnapshotsEqual(a: NetworkSnapshot, b: NetworkSnapshot): boolean {
+  return (
+    a.isConnected === b.isConnected &&
+    a.isInternetReachable === b.isInternetReachable &&
+    a.transport === b.transport &&
+    a.isMetered === b.isMetered &&
+    Boolean(a.isCaptivePortal) === Boolean(b.isCaptivePortal)
+  );
+}
+
 export function formatNetworkStatus(net: NetworkSnapshot): string {
   const transport = net.isConnected ? net.transport.toUpperCase() : 'OFFLINE';
   return `Rede atual: ${transport}${net.isMetered ? ' (medida)' : ''}`;

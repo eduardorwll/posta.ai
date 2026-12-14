@@ -55,7 +55,7 @@ export async function runAppLogoutPurge(
   const [{ getCatalogSyncService }, { getExpoLocalDatabase }, { purgeMediaQueueDirectory }, { Image }] =
     await Promise.all([
       import('@/data/catalogService'),
-      import('@/data/localDb'),
+      import('@/data/expoSqlDriver'),
       import('@/data/mediaQueue'),
       import('expo-image'),
     ]);

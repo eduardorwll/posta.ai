@@ -1,6 +1,6 @@
 import * as Network from 'expo-network';
 
-import type { NetworkSnapshot, NetworkTransport } from '@/domain/syncPolicy';
+import { areSnapshotsEqual, type NetworkSnapshot, type NetworkTransport } from '@/domain/syncPolicy';
 
 let captivePortalFlag = false;
 let latestSnapshot: NetworkSnapshot = {
@@ -57,16 +57,6 @@ function mapNetworkState(state: Network.NetworkState): NetworkSnapshot {
     isMetered,
     isCaptivePortal: captivePortalFlag,
   };
-}
-
-function areSnapshotsEqual(a: NetworkSnapshot, b: NetworkSnapshot): boolean {
-  return (
-    a.isConnected === b.isConnected &&
-    a.isInternetReachable === b.isInternetReachable &&
-    a.transport === b.transport &&
-    a.isMetered === b.isMetered &&
-    Boolean(a.isCaptivePortal) === Boolean(b.isCaptivePortal)
-  );
 }
 
 function notifyAll(next: NetworkSnapshot) {
