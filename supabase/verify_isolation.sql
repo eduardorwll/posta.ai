@@ -1,8 +1,9 @@
 -- ==============================================================================
 -- posta.ai — Script Canônico de Verificação e Demonstração de Isolamento RLS
 -- ==============================================================================
--- Este script executa uma bateria de testes adversariais no PostgreSQL
--- para comprovar matematicamente que o isolamento por vendedor está 100% ativo.
+-- Este script executa uma bateria de 14 testes adversariais no PostgreSQL
+-- para comprovar que o isolamento por vendedor está ativo em `produtos`,
+-- `canal_sessoes`, `worker_heartbeat`, `publicacao_jobs` e RPC `claim_next_publication_job`.
 -- Todo o teste roda dentro de uma transação temporária que executa ROLLBACK ao final,
 -- não deixando nenhum dado de teste no banco.
 -- ==============================================================================
@@ -20,10 +21,30 @@ DECLARE
     rev_before BIGINT;
     rev_after BIGINT;
     tombstone_count INT;
+    rpa_count INT;
 BEGIN
     RAISE NOTICE '=====================================================';
-    RAISE NOTICE 'INICIANDO BATERIA DE TESTES DE ISOLAMENTO RLS';
+    RAISE NOTICE 'INICIANDO BATERIA DE TESTES DE ISOLAMENTO RLS (1-14)';
     RAISE NOTICE '=====================================================';
+
+    -- Seed transacional em auth.users + tabelas service-owned antes de reduzir privilégio para `authenticated`
+    INSERT INTO auth.users (id, email)
+    VALUES
+        (user_a, 'rls-test-a@posta.ai.local'),
+        (user_b, 'rls-test-b@posta.ai.local')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.canal_sessoes (user_id, canal, status)
+    VALUES
+        (user_a, 'enjoei', 'conectado'),
+        (user_b, 'enjoei', 'conectado')
+    ON CONFLICT (user_id, canal) DO UPDATE SET status = EXCLUDED.status;
+
+    INSERT INTO public.worker_heartbeat (user_id, worker_id, hostname, active_channels)
+    VALUES
+        (user_a, 'rls-worker-a', 'host-a', ARRAY['enjoei']),
+        (user_b, 'rls-worker-b', 'host-b', ARRAY['enjoei'])
+    ON CONFLICT (user_id, worker_id) DO UPDATE SET hostname = EXCLUDED.hostname;
 
     -- ------------------------------------------------------------------
     -- TESTE 1: Inserção de Produto como Usuário A
@@ -114,7 +135,7 @@ BEGIN
     END IF;
 
     -- ------------------------------------------------------------------
-    -- TESTE 7: Tentativa forjada de Usuário B cadastrar com user_id do Usuário A
+    -- TESTE 7: Tentativa forjada de Usuário B cadastrar com user_id do Usuário A (SQLSTATE 42501)
     -- ------------------------------------------------------------------
     PERFORM set_config('role', 'authenticated', true);
     PERFORM set_config('request.jwt.claim.sub', user_b::text, true);
@@ -125,9 +146,7 @@ BEGIN
         RAISE EXCEPTION '❌ TESTE 7 FALHOU: Inserção com user_id falso foi permitida!';
     EXCEPTION
         WHEN insufficient_privilege THEN
-            RAISE NOTICE '✅ TESTE 7 PASSOU: Tentativa de forjar user_id bloqueada com sucesso por RLS WITH CHECK.';
-        WHEN others THEN
-            RAISE NOTICE '✅ TESTE 7 PASSOU: Tentativa bloqueada com erro: %', SQLERRM;
+            RAISE NOTICE '✅ TESTE 7 PASSOU: Tentativa de forjar user_id bloqueada com SQLSTATE 42501.';
     END;
 
     -- ------------------------------------------------------------------
@@ -147,7 +166,9 @@ BEGIN
         RAISE EXCEPTION '❌ TESTE 8 FALHOU: Tombstone invisível ou sync_rev não avançou (% -> %).', rev_before, rev_after;
     END IF;
 
-    -- Usuário B continua sem ver o tombstone do Usuário A
+    -- ------------------------------------------------------------------
+    -- TESTE 9: Usuário B NÃO enxerga tombstones do Usuário A
+    -- ------------------------------------------------------------------
     PERFORM set_config('request.jwt.claim.sub', user_b::text, true);
     SELECT COUNT(*) INTO tombstone_count FROM produtos WHERE id = prod_a_id;
     IF tombstone_count = 0 THEN
@@ -156,8 +177,91 @@ BEGIN
         RAISE EXCEPTION '❌ TESTE 9 FALHOU: Usuário B visualizou tombstone do Usuário A!';
     END IF;
 
+    -- ------------------------------------------------------------------
+    -- TESTE 10: Isolamento de leitura em canal_sessoes e worker_heartbeat
+    -- ------------------------------------------------------------------
+    PERFORM set_config('request.jwt.claim.sub', user_a::text, true);
+    SELECT COUNT(*) INTO rpa_count FROM public.canal_sessoes WHERE user_id = user_b;
+    IF rpa_count <> 0 THEN
+        RAISE EXCEPTION '❌ TESTE 10 FALHOU: Usuário A visualizou canal_sessoes do Usuário B!';
+    END IF;
+
+    SELECT COUNT(*) INTO rpa_count FROM public.worker_heartbeat WHERE user_id = user_b;
+    IF rpa_count <> 0 THEN
+        RAISE EXCEPTION '❌ TESTE 10 FALHOU: Usuário A visualizou worker_heartbeat do Usuário B!';
+    END IF;
+    RAISE NOTICE '✅ TESTE 10 PASSOU: canal_sessoes e worker_heartbeat isolados por tenant.';
+
+    -- ------------------------------------------------------------------
+    -- TESTE 11: Cliente autenticado NÃO pode escrever em canal_sessoes/worker_heartbeat
+    -- ------------------------------------------------------------------
+    BEGIN
+        INSERT INTO public.canal_sessoes (user_id, canal, status)
+        VALUES (user_a, 'olx', 'conectado');
+        RAISE EXCEPTION '❌ TESTE 11 FALHOU: authenticated inseriu diretamente em canal_sessoes!';
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            RAISE NOTICE '✅ TESTE 11a PASSOU: escrita direta em canal_sessoes bloqueada (42501).';
+    END;
+
+    BEGIN
+        INSERT INTO public.worker_heartbeat (user_id, worker_id, hostname)
+        VALUES (user_a, 'forged-worker', 'evil');
+        RAISE EXCEPTION '❌ TESTE 11 FALHOU: authenticated inseriu diretamente em worker_heartbeat!';
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            RAISE NOTICE '✅ TESTE 11b PASSOU: escrita direta em worker_heartbeat bloqueada (42501).';
+    END;
+
+    -- ------------------------------------------------------------------
+    -- TESTE 12: Usuário A enfileira publicacao_jobs válido e Usuário B não enxerga
+    -- ------------------------------------------------------------------
+    PERFORM set_config('request.jwt.claim.sub', user_a::text, true);
+    INSERT INTO public.publicacao_jobs (user_id, produto_id, canal, status, attempts)
+    VALUES (user_a, prod_a_id, 'enjoei', 'queued', 0);
+
+    PERFORM set_config('request.jwt.claim.sub', user_b::text, true);
+    SELECT COUNT(*) INTO rpa_count FROM public.publicacao_jobs WHERE user_id = user_a;
+    IF rpa_count = 0 THEN
+        RAISE NOTICE '✅ TESTE 12 PASSOU: publicacao_jobs isolado entre tenants.';
+    ELSE
+        RAISE EXCEPTION '❌ TESTE 12 FALHOU: Usuário B visualizou job de publicação do Usuário A!';
+    END IF;
+
+    -- ------------------------------------------------------------------
+    -- TESTE 13: Bloqueio de forja de status/lease/user_id em publicacao_jobs
+    -- ------------------------------------------------------------------
+    BEGIN
+        INSERT INTO public.publicacao_jobs (user_id, produto_id, canal, status, attempts)
+        VALUES (user_b, prod_b_id, 'enjoei', 'running', 0);
+        RAISE EXCEPTION '❌ TESTE 13 FALHOU: authenticated inseriu job já com status running!';
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            RAISE NOTICE '✅ TESTE 13a PASSOU: inserção com status=running bloqueada (42501).';
+    END;
+
+    BEGIN
+        INSERT INTO public.publicacao_jobs (user_id, produto_id, canal, status, attempts)
+        VALUES (user_a, prod_a_id, 'facebook_marketplace', 'queued', 0);
+        RAISE EXCEPTION '❌ TESTE 13 FALHOU: Usuário B enfileirou job para Usuário A!';
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            RAISE NOTICE '✅ TESTE 13b PASSOU: inserção cruzada em publicacao_jobs bloqueada (42501).';
+    END;
+
+    -- ------------------------------------------------------------------
+    -- TESTE 14: authenticated NÃO pode executar RPC claim_next_publication_job
+    -- ------------------------------------------------------------------
+    BEGIN
+        PERFORM * FROM public.claim_next_publication_job('forged-worker', user_a, 300, NULL);
+        RAISE EXCEPTION '❌ TESTE 14 FALHOU: authenticated conseguiu executar claim_next_publication_job!';
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            RAISE NOTICE '✅ TESTE 14 PASSOU: claim_next_publication_job restrita à service_role (42501).';
+    END;
+
     RAISE NOTICE '=====================================================';
-    RAISE NOTICE 'TODOS OS 9 TESTES DE ISOLAMENTO RLS E SYNC FORAM APROVADOS!';
+    RAISE NOTICE 'TODOS OS 14 TESTES DE ISOLAMENTO RLS E RPA PASSARAM!';
     RAISE NOTICE '=====================================================';
 
     -- Reverte tudo para não poluir o banco de dados

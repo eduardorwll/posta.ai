@@ -1,3 +1,4 @@
+# Em Expo Go, passe `-e APP_ID=host.exp.exponent` se necessário; em dev build use com.eduardorwll.postaai
 appId: com.eduardorwll.postaai
 name: Auth Login & Validation Flow
 ---

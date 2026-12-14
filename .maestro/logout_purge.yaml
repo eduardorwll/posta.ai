@@ -6,7 +6,8 @@ name: Explicit Logout & Local Purge Flow
 - assertVisible: "Encerrar Sessão"
 - tapOn: "Encerrar Sessão"
 - assertVisible: "Encerrar Sessão"
-- tapOn: "Sair da Conta"
+- tapOn:
+    text: "Sair (da Conta|e Apagar Pendências)"
 - extendedWaitUntil:
     visible: "Entrar como Vendedor"
     timeout: 10000

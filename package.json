@@ -43,24 +43,38 @@
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
     "typescript": "~6.0.3"
   },
   "scripts": {
-    "start": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start",
-    "dev": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start",
-    "clean": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start -c",
+    "start": "bash -c 'H=\"${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}\"; [ -n \"$H\" ] && export REACT_NATIVE_PACKAGER_HOSTNAME=\"$H\"; exec expo start \"$@\"' --",
+    "dev": "bash -c 'H=\"${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}\"; [ -n \"$H\" ] && export REACT_NATIVE_PACKAGER_HOSTNAME=\"$H\"; exec expo start \"$@\"' --",
+    "clean": "bash -c 'H=\"${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}\"; [ -n \"$H\" ] && export REACT_NATIVE_PACKAGER_HOSTNAME=\"$H\"; exec expo start -c \"$@\"' --",
     "dev:all": "bash scripts/dev-stack.sh --backend-only && bun run start",
     "dev:all:clean": "bash scripts/dev-stack.sh --backend-only && bun run clean",
     "backend:up": "docker compose -f services/rpa-worker/docker-compose.yml up -d --build",
     "backend:logs": "docker compose -f services/rpa-worker/docker-compose.yml logs -f --tail=50",
     "backend:down": "docker compose -f services/rpa-worker/docker-compose.yml down",
-    "android": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start --android",
-    "ios": "REACT_NATIVE_PACKAGER_HOSTNAME=$(tailscale ip -4 2>/dev/null || echo 100.110.221.21) expo start --ios",
+    "android": "bash -c 'H=\"${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}\"; [ -n \"$H\" ] && export REACT_NATIVE_PACKAGER_HOSTNAME=\"$H\"; exec expo start --android \"$@\"' --",
+    "ios": "bash -c 'H=\"${REACT_NATIVE_PACKAGER_HOSTNAME:-$(tailscale ip -4 2>/dev/null || true)}\"; [ -n \"$H\" ] && export REACT_NATIVE_PACKAGER_HOSTNAME=\"$H\"; exec expo start --ios \"$@\"' --",
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "test:coverage": "bun test --coverage",
+    "check:worker": "npx --prefix services/rpa-worker tsc -p services/rpa-worker/tsconfig.json --noEmit && node --experimental-strip-types --check services/rpa-worker/src/*.ts",
+    "check:functions": "deno check --no-lock --node-modules-dir=none supabase/functions/enriquecer-produto/index.ts supabase/functions/send-email/index.ts",
+    "check:secrets": "bash scripts/check-secrets.sh",
+    "verify:all": "bun run typecheck && bun run lint && bun run check:worker && bun run check:functions && bun run check:secrets && bun test",
+    "prepare": "husky"
   },
+  "lint-staged": {
+    "{src,services/rpa-worker/src,services/rpa-worker/tests}/**/*.{ts,tsx}": [
+      "eslint --no-warn-ignored --max-warnings=0"
+    ]
+  },
+  "packageManager": "bun@1.4.4",
   "private": true,
   "allowScripts": {
     "unrs-resolver@1.12.2": true

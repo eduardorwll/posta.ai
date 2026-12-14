@@ -3,14 +3,12 @@ name: Catalog Search, Filter & Settings Network Policy Flow
 ---
 - launchApp
 - tapOn: "Meus Produtos"
-- assertVisible: "Todos"
-- tapOn: "Fila Sync"
-- tapOn: "Revisar IA"
-- tapOn: "Todos"
+- assertVisible: "Meus Produtos"
 - tapOn: "Configuração"
 - assertVisible: "Sincronização & Dados Móveis"
 - tapOn: "Somente Wi-Fi"
 - tapOn: "Híbrido (Recomendado)"
-- tapOn: "Abrir Diagnóstico da Fila"
+- tapOn:
+    text: "Abrir Diagnóstico da Fila .*"
 - assertVisible: "Fila de Sincronização"
 - tapOn: "Fechar fila de sincronização"

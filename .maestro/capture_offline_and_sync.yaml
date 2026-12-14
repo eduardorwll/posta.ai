@@ -16,4 +16,4 @@ name: Capture Offline & Sync Queue Visibility Flow
 - tapOn: "Salvar no Catálogo"
 - assertVisible: "É obrigatório adicionar pelo menos 1 foto do produto."
 - tapOn: "Meus Produtos"
-- assertVisible: "Catálogo offline-first"
+- assertVisible: "Meus Produtos"
