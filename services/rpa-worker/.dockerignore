@@ -1,4 +1,9 @@
-profiles/
+profiles
+profiles/**
+node_modules
+node_modules/**
+tests
+tests/**
+tsconfig.json
 .env
 .env.*
-node_modules/

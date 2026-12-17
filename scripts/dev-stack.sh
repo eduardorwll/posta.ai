@@ -89,6 +89,38 @@ EOF
   exit 1
 fi
 
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+
+if [[ -z "${WORKER_UID:-}" ]] && ! grep -Eq '^[[:space:]]*WORKER_UID=' "$WORKER_ENV"; then
+  if (( HOST_UID >= 1000 && HOST_UID != 65534 && HOST_UID <= 4294967294 )); then
+    export WORKER_UID="$HOST_UID"
+  fi
+fi
+
+if [[ -z "${WORKER_GID:-}" ]] && ! grep -Eq '^[[:space:]]*WORKER_GID=' "$WORKER_ENV"; then
+  if (( HOST_GID >= 1 && HOST_GID != 65534 && HOST_GID <= 4294967294 )); then
+    export WORKER_GID="$HOST_GID"
+  fi
+fi
+
+if [[ -d "$WORKER_DIR/profiles" && ! -r "$WORKER_DIR/profiles" ]]; then
+  FIX_UID="${WORKER_UID:-$HOST_UID}"
+  FIX_GID="${WORKER_GID:-$HOST_GID}"
+  if (( FIX_UID >= 1000 && FIX_UID != 65534 && FIX_UID <= 4294967294 && FIX_GID >= 1 && FIX_GID != 65534 && FIX_GID <= 4294967294 )); then
+    echo "[dev-stack] Migrando permissão legada de services/rpa-worker/profiles para ${FIX_UID}:${FIX_GID}..."
+    if [[ -n "$(docker ps -q -f name=^posta-ai-rpa-worker$)" ]]; then
+      docker exec -u 0 posta-ai-rpa-worker chown -Rh "${FIX_UID}:${FIX_GID}" /data/profiles
+    elif docker image inspect rpa-worker-rpa-worker >/dev/null 2>&1; then
+      docker run --rm --user 0:0 -v "$WORKER_DIR/profiles:/data/profiles" --entrypoint chown rpa-worker-rpa-worker -Rh "${FIX_UID}:${FIX_GID}" /data/profiles
+    fi
+  fi
+  if [[ ! -r "$WORKER_DIR/profiles" ]]; then
+    echo "[dev-stack] Erro: services/rpa-worker/profiles não é legível pelo usuário atual. Execute: sudo chown -R \"\$(id -u):\$(id -g)\" services/rpa-worker/profiles" >&2
+    exit 1
+  fi
+fi
+
 echo "[dev-stack] Subindo backend RPA (services/rpa-worker)..."
 if [[ "$BUILD_DOCKER" == true ]]; then
   docker compose -f "$COMPOSE_FILE" up -d --build
