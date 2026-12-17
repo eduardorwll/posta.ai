@@ -7,6 +7,7 @@ import {
 
 import type { SimpleCookie, SupportedRpaChannel } from './channelDetectors.ts';
 import type { WorkerConfig } from './config.ts';
+import { isLoopbackDirectRequest, renderPairHtml, type PairingSummary } from './pairingQr.ts';
 import {
   HttpPayloadError,
   sanitizeErrorForLog,
@@ -17,7 +18,9 @@ import {
 const MAX_BODY_BYTES = 64 * 1024;
 
 export interface WorkerServerDeps {
-  config: Pick<WorkerConfig, 'workerId' | 'ownerUserId' | 'tailscalePublicUrl' | 'activeChannels'>;
+  config: Pick<WorkerConfig, 'workerId' | 'ownerUserId' | 'tailscalePublicUrl' | 'activeChannels' | 'serverMode'>;
+  /** URI de pareamento já validada (ou `null` quando o QR foi omitido). */
+  pairing?: { uri: string | null; summary: PairingSummary };
   browserManager: Pick<
     InteractiveBrowserManager,
     | 'getState'
@@ -68,7 +71,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 export function createWorkerServer(deps: WorkerServerDeps): Server {
-  const { config, browserManager, persistence, authenticateBearer } = deps;
+  const { config, browserManager, persistence, authenticateBearer, pairing } = deps;
 
   const requireOwnerAuth = async (
     req: IncomingMessage,
@@ -94,11 +97,28 @@ export function createWorkerServer(deps: WorkerServerDeps): Server {
       if (req.method === 'GET' && url.pathname === '/health') {
         return sendJson(res, 200, {
           ok: !browserManager.isShuttingDown(),
+          mode: config.serverMode,
+          capabilities: ['cookie_import_v1'],
           worker_id: config.workerId,
           active_channels: config.activeChannels,
           browser_phase: browserState.phase,
           active_canal: browserState.phase !== 'idle' ? browserState.canal : null,
         });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/pair') {
+        if (!pairing || !isLoopbackDirectRequest(req)) {
+          return sendJson(res, 403, { error: 'Acesso permitido apenas em loopback direto.' });
+        }
+        const html = await renderPairHtml(pairing.uri, pairing.summary);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+        });
+        return void res.end(html);
       }
 
       if (req.method === 'GET' && url.pathname === '/sessions/status') {

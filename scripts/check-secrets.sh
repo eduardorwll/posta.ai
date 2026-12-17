@@ -11,7 +11,7 @@ if [[ -n "$BAD_TRACKED" ]]; then
   exit 1
 fi
 
-PATTERN='(sk_live_[A-Za-z0-9]{16,}|re_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|SERVICE_ROLE_KEY=eyJ|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)'
+PATTERN='(sk_live_[A-Za-z0-9]{16,}|re_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|SERVICE_ROLE_KEY=eyJ|sb_secret_[A-Za-z0-9_-]{16,}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)'
 
 MATCHES=""
 for f in "${FILES[@]}"; do
@@ -34,6 +34,12 @@ done
 if [[ -n "$MATCHES" ]]; then
   echo "[check:secrets] ERRO: Padrão de segredo detectado no código:" >&2
   echo "$MATCHES" >&2
+  exit 1
+fi
+
+# app.json não pode embutir credenciais de backend/IA (APK genérico — ADR-0006).
+if [[ -f app.json ]] && grep -nEi '(SUPABASE_(URL|ANON_KEY)|SERVICE_ROLE|GEMINI_API_KEY|RESEND_API_KEY|sb_secret_|sb_publishable_|[a-z0-9]{20}\.supabase\.co|eyJ[A-Za-z0-9_-]{20,}\.)' app.json >/dev/null; then
+  echo "[check:secrets] ERRO: app.json expõe credencial/URL de backend ou IA (APK deve ser genérico)." >&2
   exit 1
 fi
 

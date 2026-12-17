@@ -1,0 +1,30 @@
+# posta.ai — modo padrão BYOS Nuvem: sobe apenas o rpa-worker (QR de pareamento no boot).
+# Pré-requisito: `.env` na raiz (gerado por scripts/setup-byos-cloud.sh ou copiado de .env.example).
+# Modo local: docker compose -f docker-compose.yml -f docker-compose.local-supabase.yml up -d (ou scripts/up-local.sh)
+services:
+  rpa-worker:
+    build: ./services/rpa-worker
+    container_name: posta-ai-rpa-worker
+    restart: unless-stopped
+    init: true
+    # Loopback por padrão (Tailscale Serve HTTPS); 0.0.0.0 quando WORKER_BIND_HOST=0.0.0.0 (LAN).
+    ports:
+      - "${WORKER_BIND_HOST:-127.0.0.1}:${WORKER_PORT:-3333}:3333"
+    env_file:
+      - .env
+    environment:
+      - WORKER_UID
+      - WORKER_GID
+    volumes:
+      - ./services/rpa-worker/profiles:/data/profiles
+    shm_size: "1gb"
+    mem_limit: "2g"
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3333/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

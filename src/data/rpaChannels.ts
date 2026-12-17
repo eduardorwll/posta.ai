@@ -16,7 +16,8 @@ import {
   type CanalVenda,
   type SimpleCookie,
 } from '@/domain/rpaChannels';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
+import { useServerProfileStore } from '@/store/useServerProfileStore';
 
 export type { CookieImportOutcome, WorkerVerifyResponse };
 
@@ -28,11 +29,13 @@ export interface ChannelsOverview {
 
 const WORKER_STALE_MS = 3 * 60 * 1000;
 
+const trustedWorkerUrl = () => useServerProfileStore.getState().profile?.workerUrl ?? null;
+
 const supabaseWorkerAuth: WorkerAuthProvider = {
   async getAccessToken() {
     const {
       data: { session },
-    } = await supabase.auth.getSession();
+    } = await getSupabaseClient().auth.getSession();
 
     if (!session?.access_token) {
       throw new Error('Autentique-se novamente antes de conectar um canal de venda.');
@@ -40,7 +43,7 @@ const supabaseWorkerAuth: WorkerAuthProvider = {
     return session.access_token;
   },
   async refreshAccessToken() {
-    const refreshed = await supabase.auth.refreshSession();
+    const refreshed = await getSupabaseClient().auth.refreshSession();
     return refreshed.data.session?.access_token ?? null;
   },
 };
@@ -48,7 +51,7 @@ const supabaseWorkerAuth: WorkerAuthProvider = {
 export async function fetchChannelsAndWorkerStatus(signal?: AbortSignal): Promise<ChannelsOverview> {
   const sessions = createDefaultChannelSessions();
 
-  if (!isSupabaseConfigured) {
+  if (!isSupabaseConfigured()) {
     return {
       sessions,
       worker: { online: false },
@@ -58,8 +61,8 @@ export async function fetchChannelsAndWorkerStatus(signal?: AbortSignal): Promis
 
   try {
     const [sessRes, hbRes] = await Promise.all([
-      supabase.from('canal_sessoes').select('canal, status, ultima_validacao_at, ultimo_erro'),
-      supabase
+      getSupabaseClient().from('canal_sessoes').select('canal, status, ultima_validacao_at, ultimo_erro'),
+      getSupabaseClient()
         .from('worker_heartbeat')
         .select('hostname, tailscale_url, last_seen_at, active_channels')
         .order('last_seen_at', { ascending: false })
@@ -101,16 +104,17 @@ export async function fetchChannelsAndWorkerStatus(signal?: AbortSignal): Promis
         ) as CanalVenda[])
       : undefined;
 
-    const tailscaleUrl = latestWorker?.tailscale_url ?? process.env.EXPO_PUBLIC_RPA_WORKER_URL ?? null;
+    const tailscaleUrl = latestWorker?.tailscale_url ?? useServerProfileStore.getState().profile?.workerUrl ?? null;
 
     let browserPhase: string | undefined;
     let activeCanal: CanalVenda | null | undefined;
 
     // Consulta passiva opcional ao worker (timeout curto 4s) para conferir perfis locais sem travar UI
-    if (isOnline && tailscaleUrl && tailscaleUrl.startsWith('https://')) {
+    if (isOnline && tailscaleUrl) {
       try {
         const workerStatus = await fetchWorkerSessionsStatus({
           workerBaseUrl: tailscaleUrl,
+          trustedWorkerUrl: trustedWorkerUrl(),
           auth: supabaseWorkerAuth,
           signal,
         });
@@ -170,6 +174,7 @@ export async function importDynamicChannelCookies(
     canal,
     cookies,
     workerBaseUrl,
+    trustedWorkerUrl: trustedWorkerUrl(),
     auth: supabaseWorkerAuth,
     fetchFn,
     signal,
@@ -185,6 +190,7 @@ export async function verifyDynamicChannelSession(
   return verifyWorkerChannelSession({
     canal,
     workerBaseUrl,
+    trustedWorkerUrl: trustedWorkerUrl(),
     auth: supabaseWorkerAuth,
     fetchFn,
     signal,

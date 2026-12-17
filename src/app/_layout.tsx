@@ -3,15 +3,22 @@ import { useLinkingURL } from 'expo-linking';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { useAppTheme } from '@/constants/theme';
 import { subscribeNetworkSnapshot } from '@/data/networkMonitor';
+import {
+  CONNECT_SERVER_ROUTE,
+  CONNECT_SERVER_SEGMENT,
+  isPairDeepLink,
+  resolveServerGate,
+} from '@/domain/serverPairingRoute';
 import type { NetworkSnapshot } from '@/domain/syncPolicy';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useProductStore } from '@/store/useProductStore';
+import { useServerProfileStore } from '@/store/useServerProfileStore';
 import { useThemeStore } from '@/store/useThemeStore';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -27,7 +34,10 @@ export default function RootLayout() {
   const session = useAuthStore((state) => state.session);
   const initAuth = useAuthStore((state) => state.initAuth);
   const handleDeepLink = useAuthStore((state) => state.handleDeepLink);
+  const isServerHydrated = useServerProfileStore((state) => state.isHydrated);
+  const isServerConfigured = useServerProfileStore((state) => state.isConfigured);
   const linkingUrl = useLinkingURL();
+  const handledPairUrl = useRef<string | null>(null);
 
   useEffect(() => {
     void initTheme();
@@ -90,10 +100,16 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    if (linkingUrl) {
-      void handleDeepLink(linkingUrl);
+    if (!linkingUrl) return;
+    if (isPairDeepLink(linkingUrl)) {
+      // Pareamento nunca é aplicado automaticamente: abre a tela com o payload para revisão + probe.
+      if (!isInitialized || handledPairUrl.current === linkingUrl) return;
+      handledPairUrl.current = linkingUrl;
+      router.push({ pathname: CONNECT_SERVER_ROUTE, params: { pair: linkingUrl } } as never);
+      return;
     }
-  }, [linkingUrl, handleDeepLink]);
+    void handleDeepLink(linkingUrl);
+  }, [linkingUrl, handleDeepLink, isInitialized, router]);
 
   useEffect(() => {
     // Aguarda inicialização e nunca redireciona no meio da purga de `signing_out`
@@ -102,6 +118,20 @@ export default function RootLayout() {
     SplashScreen.hideAsync().catch(() => {});
 
     const inAuthGroup = segments[0] === '(auth)';
+    const routeSegments: readonly string[] = segments;
+    const inConnectScreen = inAuthGroup && routeSegments[1] === CONNECT_SERVER_SEGMENT;
+
+    // Gate BYOS: sem servidor pareado só a tela de conexão é acessível.
+    const serverGate = resolveServerGate({
+      isHydrated: isServerHydrated,
+      isConfigured: isServerConfigured,
+      segments,
+    });
+    if (serverGate === 'wait') return;
+    if (serverGate === 'redirect_connect') {
+      router.replace(CONNECT_SERVER_ROUTE as never);
+      return;
+    }
 
     if (authPhase === 'password_recovery') {
       if (!inAuthGroup || segments[1] !== 'redefinir-senha') {
@@ -112,10 +142,10 @@ export default function RootLayout() {
 
     if (!session && !inAuthGroup) {
       router.replace('/(auth)/login' as never);
-    } else if (session && authPhase === 'authenticated' && inAuthGroup) {
+    } else if (session && authPhase === 'authenticated' && inAuthGroup && !inConnectScreen) {
       router.replace('/(tabs)/captura' as never);
     }
-  }, [isInitialized, authPhase, session, segments, router]);
+  }, [isInitialized, authPhase, session, segments, router, isServerHydrated, isServerConfigured]);
 
   const baseTheme = isDark ? DarkTheme : DefaultTheme;
   const navigationTheme = {

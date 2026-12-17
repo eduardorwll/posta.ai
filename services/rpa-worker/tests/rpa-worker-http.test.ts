@@ -9,6 +9,11 @@ import type { SupportedRpaChannel } from '../src/channelDetectors.ts';
 import { loadWorkerConfig, normalizeTailscaleServeUrl } from '../src/config.ts';
 import { createWorkerServer } from '../src/httpServer.ts';
 import {
+  buildPairingUri,
+  renderStartupBanner,
+  type PairingSummary,
+} from '../src/pairingQr.ts';
+import {
   InteractiveBrowserManager,
   sanitizeErrorForLog,
   type BrowserContextLike,
@@ -25,6 +30,7 @@ async function startTestServer(options: {
     profileDir: string,
     opts: Record<string, unknown>
   ) => Promise<BrowserContextLike>;
+  pairing?: { uri: string | null; summary: PairingSummary };
   persistedOverrides?: Partial<Record<SupportedRpaChannel, PersistedChannelStatusInfo>>;
 } = {}) {
   const ownerUserId = options.ownerUserId ?? 'owner-1';
@@ -82,7 +88,9 @@ async function startTestServer(options: {
       ownerUserId,
       tailscalePublicUrl: 'https://test-host.tailnet.ts.net',
       activeChannels: ['enjoei', 'facebook_marketplace'],
+      serverMode: 'supabase_cloud',
     },
+    pairing: options.pairing,
     browserManager,
     persistence,
     authenticateBearer: async (req) => {
@@ -157,6 +165,22 @@ describe('RPA Worker HTTP Server, Staging Import & Config', () => {
     expect(cfg.activeChannels).toEqual(['enjoei', 'facebook_marketplace']);
     expect(cfg.tailscalePublicUrl).toBe('https://pc.tailnet.ts.net');
     expect(cfg.enableJobPolling).toBe(false);
+
+    const cfgFallback = loadWorkerConfig({
+      SUPABASE_URL: 'https://abc.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+      POSTA_AI_OWNER_USER_ID: 'owner-uuid',
+      WORKER_PUBLIC_URL: 'https://worker.tailnet.ts.net/',
+    });
+    expect(cfgFallback.tailscalePublicUrl).toBe('https://worker.tailnet.ts.net');
+
+    const cfgLan = loadWorkerConfig({
+      SUPABASE_URL: 'http://kong:8000',
+      SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+      POSTA_AI_OWNER_USER_ID: 'owner-uuid',
+      WORKER_PUBLIC_URL: 'http://192.168.0.10:3333',
+    });
+    expect(cfgLan.tailscalePublicUrl).toBe('');
   });
 
   it('sanitizeErrorForLog oculta cookies, tokens e payloads JSON', () => {
@@ -480,5 +504,100 @@ describe('RPA Worker HTTP Server, Staging Import & Config', () => {
       body: JSON.stringify({ canal: 'enjoei' }),
     });
     expect(afterShutdown.status).toBe(503);
+  });
+});
+
+function fakeJwt(role: string): string {
+  const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  return `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc({ role })}.sig`;
+}
+
+describe('RPA Worker /health, /pair e QR de pareamento', () => {
+  const servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map((srv) => new Promise<void>((resolve) => srv.close(() => resolve())))
+    );
+  });
+
+  const summary: PairingSummary = {
+    mode: 'supabase_cloud',
+    supabaseUrl: 'https://abc.supabase.co',
+    workerUrl: 'https://w.tailnet.ts.net',
+  };
+  const anon = fakeJwt('anon');
+
+  it('GET /health expõe mode e capabilities cookie_import_v1', async () => {
+    const ctx = await startTestServer();
+    servers.push(ctx.server);
+    const body = (await (await fetch(`${ctx.baseUrl}/health`)).json()) as Record<string, unknown>;
+    expect(body.ok).toBe(true);
+    expect(body.mode).toBe('supabase_cloud');
+    expect(body.capabilities).toEqual(['cookie_import_v1']);
+  });
+
+  it('buildPairingUri segue o contrato postaaiapp://pair?v=1 e não vaza segredos', () => {
+    const result = buildPairingUri({ ...summary, supabaseAnonKey: anon });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const params = new URLSearchParams(result.uri.slice('postaaiapp://pair?'.length));
+    expect(params.get('v')).toBe('1');
+    expect(params.get('m')).toBe('supabase_cloud');
+    expect(Buffer.from(params.get('b') ?? '', 'base64url').toString()).toBe(summary.supabaseUrl);
+    expect(params.get('k')).toBe(anon);
+    expect(Buffer.from(params.get('w') ?? '', 'base64url').toString()).toBe(summary.workerUrl);
+  });
+
+  it('rejeita service_role, sb_secret_ e chave ausente', () => {
+    expect(buildPairingUri({ ...summary, supabaseAnonKey: fakeJwt('service_role') })).toEqual({
+      ok: false,
+      reason: 'service_role_key',
+    });
+    expect(buildPairingUri({ ...summary, supabaseAnonKey: 'sb_secret_abc' })).toEqual({
+      ok: false,
+      reason: 'service_role_key',
+    });
+    expect(buildPairingUri({ ...summary, supabaseAnonKey: '' })).toEqual({
+      ok: false,
+      reason: 'missing_key',
+    });
+  });
+
+  it('GET /pair: 200 em loopback com HTML escapado e no-store; sem segredos proibidos', async () => {
+    const built = buildPairingUri({ ...summary, supabaseAnonKey: anon });
+    const uri = built.ok ? built.uri : null;
+    const ctx = await startTestServer({
+      pairing: { uri, summary: { ...summary, workerUrl: '<script>alert(1)</script>' } },
+    });
+    servers.push(ctx.server);
+    const res = await fetch(`${ctx.baseUrl}/pair`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const html = await res.text();
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toMatch(/SERVICE_ROLE|GEMINI_API_KEY|RESEND_API_KEY|sb_secret_/);
+  });
+
+  it('GET /pair: 403 com cabeçalhos de proxy ou Host não loopback, e sem pairing', async () => {
+    const ctx = await startTestServer({ pairing: { uri: null, summary } });
+    servers.push(ctx.server);
+    const proxied = await fetch(`${ctx.baseUrl}/pair`, { headers: { 'x-forwarded-for': '100.64.0.2' } });
+    expect(proxied.status).toBe(403);
+    const real = await fetch(`${ctx.baseUrl}/pair`, { headers: { 'x-real-ip': '1.2.3.4' } });
+    expect(real.status).toBe(403);
+
+    const bare = await startTestServer();
+    servers.push(bare.server);
+    expect((await fetch(`${bare.baseUrl}/pair`)).status).toBe(403);
+  });
+
+  it('banner de startup omite QR sem chave e nunca imprime a chave', async () => {
+    const noKey = await renderStartupBanner(null, summary);
+    expect(noKey).toContain('QR omitido');
+    const built = buildPairingUri({ ...summary, supabaseAnonKey: anon });
+    const banner = await renderStartupBanner(built.ok ? built.uri : null, summary);
+    expect(banner).not.toContain(anon);
+    expect(banner).not.toContain('postaaiapp://');
   });
 });

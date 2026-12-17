@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/AppHeader';
 import { RpaChannelsCard } from '@/components/RpaChannelsCard';
+import { ServerConnectionCard } from '@/components/settings/ServerConnectionCard';
 import { CloudDiagnosticsCard } from '@/components/settings/CloudDiagnosticsCard';
 import { NetworkPolicyCard } from '@/components/settings/NetworkPolicyCard';
 import { ProbeResultBanner } from '@/components/settings/ProbeResultBanner';
@@ -20,14 +21,15 @@ import { AppButton, AppSwitch, Badge, Chip, Surface } from '@/components/ui/prim
 import { MaxContentWidth, Spacing, useAppTheme } from '@/constants/theme';
 import { haptic } from '@/lib/haptics';
 import {
+  getActiveSupabaseUrl,
   isSupabaseConfigured,
-  supabaseUrl,
   testarConexaoApi,
   verificarChaveGemini,
   type TesteConexaoResult,
 } from '@/lib/supabase';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useProductStore } from '@/store/useProductStore';
+import { useServerProfileStore } from '@/store/useServerProfileStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useThemeStore, type ThemeMode } from '@/store/useThemeStore';
 import { createInitialProbeState, transitionProbeState } from '@/domain/probeMachine';
@@ -147,9 +149,12 @@ export default function ConfiguracaoScreen() {
   const aiTestResult =
     aiProbe.phase === 'succeeded' || aiProbe.phase === 'failed' ? aiProbe.result : null;
 
+  // Assina o perfil para re-renderizar quando o servidor for trocado.
+  useServerProfileStore((state) => state.profile);
+  const supabaseUrl = getActiveSupabaseUrl();
   const displayHost = supabaseUrl
     ? supabaseUrl.replace(/^https?:\/\//, '')
-    : 'Não configurado (.env)';
+    : 'Nenhum servidor conectado';
 
   return (
     <SwipeableTabScreen currentTab="configuracao" style={{ backgroundColor: palette.background }}>
@@ -313,10 +318,12 @@ export default function ConfiguracaoScreen() {
             ) : null}
           </Surface>
 
+          <ServerConnectionCard />
+
           <RpaChannelsCard />
 
           <CloudDiagnosticsCard
-            isConfigured={isSupabaseConfigured}
+            isConfigured={isSupabaseConfigured()}
             displayHost={displayHost}
             testing={testing}
             testResult={testResult}

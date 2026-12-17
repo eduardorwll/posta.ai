@@ -75,15 +75,16 @@ export function checkAborted(signal: AbortSignal): void {
 }
 
 export async function createSupabaseTransport(): Promise<CatalogRemoteTransport> {
-  const { isSupabaseConfigured, supabase } = await import('@/lib/supabase');
+  // Importa o módulo (não o cliente): cada método resolve o cliente vigente (troca de servidor em runtime).
+  const { getSupabaseClient, isSupabaseConfigured } = await import('@/lib/supabase');
 
   return {
     async uploadPhoto({ remotePath, bytes, signal }) {
       checkAborted(signal);
-      if (!isSupabaseConfigured) {
+      if (!isSupabaseConfigured()) {
         throw makeRemoteError('Supabase não configurado.', 500, 'not_configured');
       }
-      const { error } = await supabase.storage.from('produtos').upload(remotePath, bytes, {
+      const { error } = await getSupabaseClient().storage.from('produtos').upload(remotePath, bytes, {
         contentType: 'image/jpeg',
         upsert: false,
       });
@@ -94,14 +95,14 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
           throw makeRemoteError(error.message, (error as { statusCode?: number }).statusCode);
         }
       }
-      const { data } = supabase.storage.from('produtos').getPublicUrl(remotePath);
+      const { data } = getSupabaseClient().storage.from('produtos').getPublicUrl(remotePath);
       return { publicUrl: data.publicUrl };
     },
 
     async removePhotos(paths, signal) {
       checkAborted(signal);
       if (paths.length === 0) return { removedPaths: [] };
-      const { data, error } = await supabase.storage.from('produtos').remove(paths);
+      const { data, error } = await getSupabaseClient().storage.from('produtos').remove(paths);
       if (error) {
         throw makeRemoteError(error.message, (error as { statusCode?: number }).statusCode);
       }
@@ -110,7 +111,7 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
 
     async upsertProduct(produto, userId, signal) {
       checkAborted(signal);
-      const { data, error } = await supabase
+      const { data, error } = await getSupabaseClient()
         .from('produtos')
         .upsert(
           {
@@ -163,7 +164,7 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
       }
       if (patch.preco_sugerido !== undefined) payload.preco_sugerido = patch.preco_sugerido;
 
-      const { data, error } = await supabase
+      const { data, error } = await getSupabaseClient()
         .from('produtos')
         .update(payload)
         .eq('id', id)
@@ -182,7 +183,7 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
 
     async softDeleteProduct(id, userId, deletedAt, signal) {
       checkAborted(signal);
-      const { data, error } = await supabase
+      const { data, error } = await getSupabaseClient()
         .from('produtos')
         .update({ deleted_at: deletedAt })
         .eq('id', id)
@@ -203,7 +204,7 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
 
     async pullDelta(userId, afterSyncRev, signal) {
       checkAborted(signal);
-      const { data, error } = await supabase
+      const { data, error } = await getSupabaseClient()
         .from('produtos')
         .select('*')
         .eq('user_id', userId)
@@ -221,7 +222,7 @@ export async function createSupabaseTransport(): Promise<CatalogRemoteTransport>
 
     async enrichWithAi(produtoId, tomVoz, signal) {
       checkAborted(signal);
-      const { data, error } = await supabase.functions.invoke('enriquecer-produto', {
+      const { data, error } = await getSupabaseClient().functions.invoke('enriquecer-produto', {
         body: { produto_id: produtoId, tom_voz: tomVoz },
       });
 

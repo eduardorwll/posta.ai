@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "posta-ai-app",
+    "name": "posta.ai",
     "slug": "posta-ai",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -55,7 +55,8 @@
       "expo-font",
       "expo-image",
       "expo-status-bar",
-      "expo-dev-client"
+      "expo-dev-client",
+      "expo-build-properties"
     ],
     "experiments": {
       "typedRoutes": true,

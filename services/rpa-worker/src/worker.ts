@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import type { SupportedRpaChannel } from './channelDetectors.ts';
 import { loadWorkerConfig, type WorkerConfig } from './config.ts';
 import { createWorkerServer } from './httpServer.ts';
+import { buildPairingUri, renderStartupBanner, type PairingSummary } from './pairingQr.ts';
 import {
   InteractiveBrowserManager,
   sanitizeErrorForLog,
@@ -233,11 +234,25 @@ async function pollPublicationQueue(): Promise<void> {
   }
 }
 
+const pairingSummary: PairingSummary = {
+  mode: config.serverMode,
+  supabaseUrl: config.supabasePublicUrl,
+  workerUrl: config.workerPublicUrl,
+};
+const pairingResult = buildPairingUri({ ...pairingSummary, supabaseAnonKey: config.supabaseAnonKey });
+const pairingUri = pairingResult.ok ? pairingResult.uri : null;
+if (!pairingResult.ok && pairingResult.reason !== 'missing_key') {
+  console.error(
+    `[rpa-worker] QR de pareamento omitido: SUPABASE_ANON_KEY inválida (${pairingResult.reason}). Use somente a chave anônima/publicável.`
+  );
+}
+
 const server = createWorkerServer({
   config,
   browserManager,
   persistence,
   authenticateBearer,
+  pairing: { uri: pairingUri, summary: pairingSummary },
 });
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -286,6 +301,11 @@ async function bootstrap(): Promise<void> {
       `[rpa-worker] Escutando em 0.0.0.0:${config.workerPort} (worker_id=${config.workerId}, canais=${config.activeChannels.join(',')}, polling=${config.enableJobPolling})`
     );
     void publishHeartbeat();
+    void renderStartupBanner(pairingUri, pairingSummary).then(
+      (banner) => console.log(banner),
+      (err: unknown) =>
+        console.error(`[rpa-worker] Falha ao renderizar QR de pareamento: ${sanitizeErrorForLog(err)}`)
+    );
   });
 }
 

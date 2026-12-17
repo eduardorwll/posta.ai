@@ -19,6 +19,37 @@ describe('enriquecer-produto hardening & parity', () => {
   const supabaseUrl = 'https://abcxyz.supabase.co';
   const userId = '4b65b01e-c433-4dfd-932c-b410f9c02d31';
 
+  it('allowInternalHttp aceita http: apenas na mesma origem interna e mantém anti-SSRF', () => {
+    const internal = 'http://kong:8000';
+    const photo = `${internal}/storage/v1/object/public/produtos/${userId}/p/f.jpg`;
+    expect(isAllowedProductPhotoUrl(photo, internal, userId)).toBe(false);
+    expect(isAllowedProductPhotoUrl(photo, internal, userId, true)).toBe(true);
+    expect(
+      isAllowedProductPhotoUrl(
+        `http://evil:8000/storage/v1/object/public/produtos/${userId}/p/f.jpg`,
+        internal,
+        userId,
+        true
+      )
+    ).toBe(false);
+    expect(
+      isAllowedProductPhotoUrl(
+        `${internal}/storage/v1/object/public/produtos/${userId}/../x/f.jpg`,
+        internal,
+        userId,
+        true
+      )
+    ).toBe(false);
+    expect(
+      isAllowedProductPhotoUrl(
+        `${internal}/storage/v1/object/public/produtos/outro/p/f.jpg`,
+        internal,
+        userId,
+        true
+      )
+    ).toBe(false);
+  });
+
   it('isAllowedProductPhotoUrl bloqueia SSRF, outros tenants, traversal e credenciais', () => {
     const valid = `${supabaseUrl}/storage/v1/object/public/produtos/${userId}/prod-1/foto.jpg`;
     expect(isAllowedProductPhotoUrl(valid, supabaseUrl, userId)).toBe(true);
@@ -86,6 +117,34 @@ describe('enriquecer-produto hardening & parity', () => {
     expect(calls[0]?.redirect).toBe('error');
     expect(parts).toHaveLength(1);
     expect(parts[0]?.inlineData.mimeType).toBe('image/jpeg');
+  });
+
+  it('split-horizon: valida contra publicStorageUrl e reescreve só a origem para a interna', async () => {
+    const publicUrl = 'http://192.168.1.50:8000';
+    const internal = 'http://kong:8000';
+    const path = `/storage/v1/object/public/produtos/${userId}/p1/img.jpg`;
+    const calls: string[] = [];
+    const fakeFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }) as typeof fetch;
+
+    const parts = await downloadValidatedProductImages(
+      [`${publicUrl}${path}`, `${internal}${path}`, `http://192.168.1.50:8000/storage/v1/object/public/produtos/${userId}/../x.jpg`],
+      internal,
+      userId,
+      fakeFetch,
+      true,
+      publicUrl
+    );
+    expect(parts).toHaveLength(1);
+    expect(calls).toEqual([`${internal}${path}`]);
+
+    const strict = await downloadValidatedProductImages([`${publicUrl}${path}`], internal, userId, fakeFetch, false, publicUrl);
+    expect(strict).toHaveLength(0);
   });
 
   it('constantTimeEqual compara tokens sem vazar tamanho', async () => {

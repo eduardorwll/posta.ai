@@ -1,0 +1,154 @@
+# Overlay local enxuto (sem Studio/Realtime/imgproxy/Analytics). Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.local-supabase.yml up -d
+# Requer `.env` gerado por scripts/up-local.sh. Dentro do Docker: SUPABASE_URL=http://kong:8000;
+# SUPABASE_PUBLIC_URL (LAN RFC1918 ou Tailscale) é o que o celular enxerga.
+x-jwt: &jwt
+  JWT_SECRET: ${JWT_SECRET:?defina JWT_SECRET no .env}
+
+services:
+  rpa-worker:
+    depends_on:
+      kong:
+        condition: service_started
+
+  db:
+    image: supabase/postgres:15.8.1.060
+    container_name: posta-ai-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXP: "3600"
+    volumes:
+      - posta-db-data:/var/lib/postgresql/data
+      - ./docker/local-supabase/99-roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  auth:
+    image: supabase/gotrue:v2.174.0
+    container_name: posta-ai-auth
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: ${SUPABASE_PUBLIC_URL}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_SITE_URL: ${SUPABASE_PUBLIC_URL}
+      GOTRUE_URI_ALLOW_LIST: postaaiapp://**
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: ${GOTRUE_MAILER_AUTOCONFIRM:-true}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-admin@localhost}
+
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    container_name: posta-ai-rest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public,storage
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+    command: ["postgrest"]
+
+  storage:
+    image: supabase/storage-api:v1.25.7
+    container_name: posta-ai-storage
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+    environment:
+      ANON_KEY: ${SUPABASE_ANON_KEY}
+      SERVICE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      POSTGREST_URL: http://rest:3000
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      FILE_SIZE_LIMIT: "52428800"
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: posta-local
+      REGION: local
+      GLOBAL_S3_BUCKET: posta
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - posta-storage-data:/var/lib/storage
+
+  functions:
+    image: supabase/edge-runtime:v1.67.4
+    container_name: posta-ai-functions
+    restart: unless-stopped
+    depends_on:
+      kong:
+        condition: service_started
+    environment:
+      <<: *jwt
+      SUPABASE_URL: http://kong:8000
+      SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      ALLOW_INTERNAL_HTTP_STORAGE: "true"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+    volumes:
+      - ./supabase/functions:/home/deno/functions:ro
+      - ./docker/local-supabase/functions-main:/home/deno/main:ro
+    command: ["start", "--main-service", "/home/deno/main"]
+
+  kong:
+    image: kong:2.8.1
+    container_name: posta-ai-kong
+    restart: unless-stopped
+    # Único serviço exposto à LAN/Tailscale para o app (SUPABASE_PUBLIC_URL).
+    ports:
+      - "${KONG_HTTP_PORT:-8000}:8000"
+    depends_on:
+      auth:
+        condition: service_started
+      rest:
+        condition: service_started
+      storage:
+        condition: service_started
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+    volumes:
+      - ./docker/local-supabase/kong.yml.template:/home/kong/kong.yml.template:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        sed -e "s|\$$SUPABASE_ANON_KEY|$$SUPABASE_ANON_KEY|g"
+        -e "s|\$$SUPABASE_SERVICE_ROLE_KEY|$$SUPABASE_SERVICE_ROLE_KEY|g"
+        /home/kong/kong.yml.template > /home/kong/kong.yml &&
+        exec /docker-entrypoint.sh kong docker-start
+
+volumes:
+  posta-db-data:
+  posta-storage-data:

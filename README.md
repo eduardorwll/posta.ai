@@ -87,3 +87,23 @@ maestro test .maestro/
 ```
 
 Para subir o Worker RPA Docker + Tailscale nesta máquina, consulte [`services/rpa-worker/README.md`](services/rpa-worker/README.md).
+
+---
+
+## Deploy & Conexão do App (BYOS: Nuvem ou Local Docker)
+
+O APK distribuído do **posta.ai** é genérico e não traz chaves de servidor nem de IA embutidas. Escolha o modo que melhor atende sua máquina:
+
+| Modo | O que roda no seu PC (Docker) | Conta Supabase | Ideal para |
+| :--- | :--- | :---: | :--- |
+| **Supabase Nuvem (Padrão)** | Apenas `rpa-worker` | Sim (plano grátis) | Menor uso de RAM no PC e sincronização fora de casa |
+| **Local Docker Enxuto** | Postgres + GoTrue + PostgREST + Storage + Edge Runtime + `rpa-worker` | Não | Uso 100% self-hosted na rede local / Tailscale |
+
+### Início Rápido em 3 Passos
+1. **Configure o backend:**
+   - Modo Nuvem: `bash scripts/setup-byos-cloud.sh && docker compose up -d`
+   - Modo Local: `bash scripts/up-local.sh` (para desativar depois: `bash scripts/down-local.sh`)
+2. **Obtenha o QR Code de pareamento:** visualize no terminal (`docker compose logs rpa-worker`) ou acesse `http://127.0.0.1:3333/pair` no computador.
+3. **Conecte o celular:** abra o app `posta.ai` → **Escanear QR Code** (ou preencha na aba **Inserção Manual**) → confirme após o teste de conexão.
+
+Detalhes arquiteturais em [`docs/adr/0006-byos-apk-generico-e-pareamento-qr.md`](docs/adr/0006-byos-apk-generico-e-pareamento-qr.md) e [`docs/onboarding.md`](docs/onboarding.md).

@@ -14,9 +14,14 @@ import {
   type AuthMachineState,
   type AuthPhase,
 } from '@/domain/authState';
-import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import {
+  getSupabaseClient,
+  isSupabaseConfigured,
+  subscribeSupabaseClientChange,
+} from '@/lib/supabase';
 import { useDraftStore } from './useDraftStore';
 import { useProductStore } from './useProductStore';
+import { useServerProfileStore } from './useServerProfileStore';
 
 export { traduzirErroAuth };
 
@@ -53,6 +58,7 @@ const SUPABASE_MISSING_MSG =
   'Supabase não configurado. Verifique as variáveis de ambiente no arquivo .env.';
 
 let authSubscriptionCleanup: (() => void) | null = null;
+let clientChangeCleanup: (() => void) | null = null;
 let initGeneration = 0;
 let machineState: AuthMachineState<Session, User> = createInitialAuthMachineState<Session, User>();
 
@@ -80,7 +86,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     if (machineState.phase === 'signing_out' || machineState.phase === 'authenticating') {
       return { ok: false, error: 'Aguarde a operação de autenticação em andamento.' };
     }
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured()) {
       dispatch({ type: 'AUTH_FAILED', error: SUPABASE_MISSING_MSG });
       return { ok: false, error: SUPABASE_MISSING_MSG };
     }
@@ -108,7 +114,18 @@ export const useAuthStore = create<AuthState>((set, get) => {
     initAuth: async () => {
       const currentGen = ++initGeneration;
 
-      if (!isSupabaseConfigured) {
+      // Garante o ServerProfile carregado (cliente Supabase correto) antes de ler a sessão.
+      await useServerProfileStore.getState().hydrate();
+      if (currentGen !== initGeneration) return () => {};
+
+      // Troca de servidor em runtime: encerra a sessão antiga e reinscreve no novo cliente.
+      clientChangeCleanup?.();
+      clientChangeCleanup = subscribeSupabaseClientChange(() => {
+        dispatch({ type: 'SIGN_OUT_COMPLETED' });
+        void get().initAuth();
+      });
+
+      if (!isSupabaseConfigured()) {
         dispatch({ type: 'BOOT_RESOLVED', session: null, user: null });
         return () => {};
       }
@@ -122,7 +139,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         const {
           data: { session },
           error,
-        } = await supabase.auth.getSession();
+        } = await getSupabaseClient().auth.getSession();
 
         if (currentGen !== initGeneration) return () => {};
 
@@ -138,7 +155,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
       const {
         data: { subscription },
-      } = supabase.auth.onAuthStateChange((event, session) => {
+      } = getSupabaseClient().auth.onAuthStateChange((event, session) => {
         if (currentGen !== initGeneration) return;
         dispatch({
           type: 'SUPABASE_EVENT',
@@ -152,7 +169,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
         subscription.unsubscribe();
       };
 
-      return authSubscriptionCleanup;
+      return () => {
+        authSubscriptionCleanup?.();
+        clientChangeCleanup?.();
+        clientChangeCleanup = null;
+      };
     },
 
     getPendingUnsyncedCount: async () => {
@@ -173,7 +194,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       dispatch({ type: 'AUTH_STARTED' });
 
       try {
-        const { data, error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await getSupabaseClient().auth.signInWithPassword({
           email: email.trim(),
           password,
         });
@@ -201,7 +222,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
       try {
         const redirectUrl = createURL('/') || 'postaaiapp://';
-        const { data, error } = await supabase.auth.signUp({
+        const { data, error } = await getSupabaseClient().auth.signUp({
           email: email.trim(),
           password,
           options: { emailRedirectTo: redirectUrl },
@@ -231,14 +252,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (get().isPasswordActionPending || machineState.phase === 'signing_out') {
         return { success: false, error: 'Aguarde a operação em andamento.' };
       }
-      if (!isSupabaseConfigured) {
+      if (!isSupabaseConfigured()) {
         return { success: false, error: SUPABASE_MISSING_MSG };
       }
 
       set({ isPasswordActionPending: true });
       try {
         const redirectTo = createURL('/redefinir-senha');
-        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+        const { error } = await getSupabaseClient().auth.resetPasswordForEmail(email.trim(), { redirectTo });
         if (error) {
           return { success: false, error: traduzirErroAuth(error) };
         }
@@ -258,7 +279,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       ) {
         return { success: false, error: 'Aguarde a verificação em andamento.' };
       }
-      if (!isSupabaseConfigured) {
+      if (!isSupabaseConfigured()) {
         return { success: false, error: SUPABASE_MISSING_MSG };
       }
 
@@ -274,7 +295,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       dispatch({ type: 'RECOVERY_LINK_STARTED' });
 
       try {
-        const { data, error } = await supabase.auth.verifyOtp({
+        const { data, error } = await getSupabaseClient().auth.verifyOtp({
           email: email.trim(),
           token: normalizedToken,
           type: 'recovery',
@@ -316,7 +337,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
       set({ isPasswordActionPending: true });
       try {
-        const { data, error } = await supabase.auth.updateUser({ password: newPassword });
+        const { data, error } = await getSupabaseClient().auth.updateUser({ password: newPassword });
         if (error) {
           return { success: false, error: traduzirErroAuth(error) };
         }
@@ -338,7 +359,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return;
       }
       try {
-        await supabase.auth.signOut({ scope: 'local' });
+        await getSupabaseClient().auth.signOut({ scope: 'local' });
       } catch {
         // Ignora erro local e garante saída segura da tela de recuperação
       } finally {
@@ -350,7 +371,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (machineState.phase === 'signing_out') return;
       dispatch({ type: 'SIGN_OUT_STARTED' });
       try {
-        await supabase.auth.signOut();
+        await getSupabaseClient().auth.signOut();
       } catch {
         // Ignora falha de rede ao deslogar para não reter usuário preso na tela
       } finally {
@@ -365,7 +386,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     handleDeepLink: async (url: string) => {
       if (
         !url ||
-        !isSupabaseConfigured ||
+        !isSupabaseConfigured() ||
         machineState.phase === 'signing_out' ||
         machineState.phase === 'authenticating'
       ) {
@@ -386,7 +407,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
       try {
         if (parsed.kind === 'session_tokens') {
-          const { data, error } = await supabase.auth.setSession({
+          const { data, error } = await getSupabaseClient().auth.setSession({
             access_token: parsed.accessToken,
             refresh_token: parsed.refreshToken,
           });
@@ -404,7 +425,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         }
 
         if (parsed.kind === 'pkce_code') {
-          const { data, error } = await supabase.auth.exchangeCodeForSession(parsed.code);
+          const { data, error } = await getSupabaseClient().auth.exchangeCodeForSession(parsed.code);
           if (error || !data.session) {
             const friendlyError = traduzirErroAuth(error ?? 'Código de autenticação inválido.');
             dispatch({ type: 'AUTH_FAILED', error: friendlyError });
@@ -419,7 +440,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           return { success: true };
         }
 
-        const { data, error } = await supabase.auth.verifyOtp({
+        const { data, error } = await getSupabaseClient().auth.verifyOtp({
           token_hash: parsed.tokenHash,
           type: parsed.otpType,
         });

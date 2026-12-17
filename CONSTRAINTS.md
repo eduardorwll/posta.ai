@@ -45,3 +45,13 @@ Last reviewed: 2026-12-16 by @eduardorwll
 | A2 | `terser@5.51.2` (`@expo/metro-config`) | Moderate (GHSA-6jpm) | Build-time minifier (`sourcesContent` in sourcemaps); do not publish public sourcemaps with production artifacts. | @eduardorwll | 2027-03-14 |
 | A3 | `cross-spawn@7.0.6` (`eslint`, `@expo/spawn-async`) | 1 Critical, 2 High (GHSA-ghv9/m6qr/w3gc) | Windows batch-file injection only; dev/CLI only on Linux host and never bundled into Android/iOS runtime. | @eduardorwll | 2027-03-14 |
 | A4 | `node-forge@1.4.0`, `ws@7.5/8.22`, `minimatch@3.1/10.2`, `semver@6.3/7.8` (`@expo/cli`, `eslint`, `react-devtools-core`, `react-native-reanimated`) | High / Moderate / Low | Dev/CLI tooling only; forcing overrides risks breaking `expo-doctor` SDK 58 alignment. Re-audit on Expo SDK minor bumps. | @eduardorwll | 2027-03-14 |
+
+---
+
+## Restrições de Distribuição BYOS, APK Genérico & Pareamento (ADR-0006)
+- **Zero segredos no APK release:** nunca embutir `SUPABASE_URL`/`SUPABASE_ANON_KEY` de produção do mantenedor, `SERVICE_ROLE_KEY`, `GEMINI_API_KEY` ou `RESEND_API_KEY` no bundle mobile nem em `app.json`.
+- **Payload QR mínimo e validado:** o parser de `postaaiapp://pair?v=1` deve decodificar e rejeitar qualquer JWT com `role === "service_role"`, rejeitar URLs não-HTTPS no modo `supabase_cloud` e restringir HTTP no modo `supabase_local` a faixas RFC1918.
+- **Confirmação explícita em deep links:** `postaaiapp://pair?...` nunca altera o servidor ativo silenciosamente; sempre abre `ServerPairingForm` para revisão, probe e confirmação do usuário.
+- **Purga obrigatória na troca de servidor:** alterar `backendUrl` executa obrigatoriamente `executeExplicitLogoutPurge()` e `clearAllWebViewCookies()`.
+- **Endpoint `/pair` restrito a loopback:** no `rpa-worker`, `GET /pair` só responde a `127.0.0.1` / `::1` (`403` para origens externas) e nunca expõe chaves privadas.
+- **Allowlist anti-SSRF preservada no modo local:** `ALLOW_INTERNAL_HTTP_STORAGE=true` em `enriquecer-produto/mediaFetch.ts` libera apenas o esquema `http:` para a mesma origem configurada em `SUPABASE_URL` no Docker local, mantendo obrigatórios o prefixo `/storage/v1/object/public/produtos/{userId}/`, bloqueio de traversal e `redirect: 'error'`.

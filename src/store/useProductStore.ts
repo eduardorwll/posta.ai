@@ -9,7 +9,7 @@ import type { QueueDiagnosticItem } from '@/data/localDb';
 import { getLastNetworkSnapshot, refreshNetworkSnapshot } from '@/data/networkMonitor';
 import { canTransitionProductStatus, canTriggerProductAi } from '@/domain/product';
 import type { NetworkSnapshot, SyncTriggerOptions } from '@/domain/syncPolicy';
-import { supabase } from '@/lib/supabase';
+import { getSupabaseClient } from '@/lib/supabase';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import type { Produto } from '@/types/product';
 
@@ -68,7 +68,7 @@ function hasAnyPendingOp(ops: PendingProductOps): boolean {
 async function resolveActiveUserId(): Promise<string | null> {
   const {
     data: { session },
-  } = await supabase.auth.getSession();
+  } = await getSupabaseClient().auth.getSession();
   return session?.user?.id ?? null;
 }
 

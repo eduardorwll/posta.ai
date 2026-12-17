@@ -39,3 +39,18 @@ tailscale serve --bg --https=443 http://127.0.0.1:3333
 ```bash
 curl -s http://127.0.0.1:3333/health
 ```
+
+---
+
+## Pareamento Simplificado via QR Code (ADR-0006)
+
+Ao iniciar, o worker gera automaticamente a URI `postaaiapp://pair?v=1&...` usando apenas credenciais públicas de conexão do `.env` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `POSTA_AI_SERVER_MODE` e `WORKER_PUBLIC_URL`), nunca incluindo `SERVICE_ROLE_KEY`, `GEMINI_API_KEY` ou cookies.
+
+### Variáveis Adicionais
+- `POSTA_AI_SERVER_MODE`: `supabase_cloud` (padrão) ou `supabase_local`.
+- `WORKER_PUBLIC_URL`: URL pública acessível pelo celular (ex.: `https://<host>.ts.net` no Tailscale ou `http://192.168.x.x:3333` em LAN).
+
+### Como Parear o Aplicativo
+- **Via terminal:** execute `docker compose logs rpa-worker` e escaneie o QR Code ASCII impresso no boot (ou copie os campos do resumo manual exibido logo abaixo).
+- **Via navegador local:** acesse `http://127.0.0.1:3333/pair` no próprio computador. Por segurança, o endpoint `/pair` rejeita qualquer acesso fora de loopback (`127.0.0.1` / `::1`) com HTTP `403`.
+- **Healthcheck para probe do app:** `GET /health` retorna `{ "ok": true, "mode": "<modo>", "capabilities": ["cookie_import_v1"] }`.

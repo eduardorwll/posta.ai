@@ -80,3 +80,39 @@ bunx supabase functions deploy send-email --no-verify-jwt --use-api
 - **Pré-auditoria/refatoração estrutural:** `git checkout backup/pre-audit-refactor`
 - **Pré-Expo SDK 58:** `git checkout backup/pre-sdk58`
 - **Pré-Refatoração Offline/Pastel:** `git checkout backup/pre-refactor-expo`
+
+---
+
+## Distribuição BYOS & Pareamento In-App (ADR-0006)
+
+O APK público do `posta.ai` não contém chaves de servidor nem de IA embutidas. Na primeira abertura (ou em **Configurações → Conexão do Servidor**), conecte o app ao seu backend escaneando o QR Code do computador ou inserindo os dados manualmente.
+
+### Modo 1 — Supabase Nuvem (Padrão Recomendado, 0 MB extras no PC)
+1. Crie um projeto gratuito no Supabase e gere uma chave da API Gemini no Google AI Studio.
+2. Na raiz do repositório, execute:
+
+```bash
+bash scripts/setup-byos-cloud.sh
+```
+
+O script aplica as migrations em `supabase/migrations/`, faz deploy de `enriquecer-produto` e `send-email`, registra `GEMINI_API_KEY` (e opcionalmente `RESEND_API_KEY`) como secrets no seu projeto e grava o `.env` do worker.
+
+3. Suba o RPA Worker em Docker:
+
+```bash
+docker compose up -d
+```
+
+4. Escaneie o **QR Code** impresso em `docker compose logs rpa-worker` (ou abra `http://127.0.0.1:3333/pair` no PC) usando o app.
+
+### Modo 2 — 100% Local com Docker Enxuto (Sem conta na nuvem)
+1. Opcionalmente informe `GEMINI_API_KEY` no `.env` raiz caso queira enriquecimento com IA.
+2. Execute:
+
+```bash
+bash scripts/up-local.sh
+```
+
+O script gera automaticamente `JWT_SECRET`, `ANON_KEY` e `SERVICE_ROLE_KEY` locais no primeiro boot, aplica as migrations e sobe o núcleo enxuto (PostgreSQL 16, GoTrue, PostgREST, Storage, Edge Runtime, Gateway e RPA Worker — sem Studio, Realtime, imgproxy ou Analytics).
+
+3. Conecte o celular na mesma rede Wi-Fi ou Tailscale e escaneie o **QR Code** exibido ao final do startup.

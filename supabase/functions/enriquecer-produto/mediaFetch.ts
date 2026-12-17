@@ -19,13 +19,14 @@ export interface InlineImagePart {
 }
 
 /**
- * Valida que a URL pertence estritamente ao bucket `produtos/{userId}/` do Supabase HTTPS,
+ * Valida que a URL pertence estritamente ao bucket `produtos/{userId}/` do Supabase (HTTPS; `http:` só com `allowInternalHttp` para Docker local),
  * prevenindo SSRF, traversal (`..`, `%2e`, `\`) e credenciais embutidas.
  */
 export function isAllowedProductPhotoUrl(
   rawUrl: string,
   supabaseUrl: string,
-  userId: string
+  userId: string,
+  allowInternalHttp = false
 ): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed || !supabaseUrl.trim() || !userId.trim()) return false;
@@ -45,7 +46,9 @@ export function isAllowedProductPhotoUrl(
     return false;
   }
 
-  if (parsed.protocol !== 'https:' || parsed.origin !== base.origin) {
+  const protocolAllowed =
+    parsed.protocol === 'https:' || (allowInternalHttp && parsed.protocol === 'http:');
+  if (!protocolAllowed || parsed.origin !== base.origin) {
     return false;
   }
   if (parsed.username || parsed.password) {
@@ -130,17 +133,28 @@ export function arrayBufferToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function rewriteOrigin(url: string, toBase: string): string {
+  const parsed = new URL(url);
+  const target = new URL(toBase.trim());
+  parsed.protocol = target.protocol;
+  parsed.host = target.host;
+  return parsed.toString();
+}
+
 export async function downloadValidatedProductImages(
   fotos: string[],
   supabaseUrl: string,
   userId: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  allowInternalHttp = false,
+  publicStorageUrl = ''
 ): Promise<InlineImagePart[]> {
+  const expectedBase = publicStorageUrl.trim() || supabaseUrl;
   const imageParts: InlineImagePart[] = [];
   let totalRawBytes = 0;
 
   for (const fotoUrl of fotos) {
-    if (!isAllowedProductPhotoUrl(fotoUrl, supabaseUrl, userId)) {
+    if (!isAllowedProductPhotoUrl(fotoUrl, expectedBase, userId, allowInternalHttp)) {
       console.warn('[enriquecer-produto] URL de foto rejeitada pela allowlist anti-SSRF.');
       continue;
     }
@@ -148,8 +162,14 @@ export async function downloadValidatedProductImages(
     const remainingTotal = MAX_TOTAL_IMAGE_BYTES - totalRawBytes;
     if (remainingTotal <= 0) break;
 
+    // Split-horizon: URL pública (celular) -> origem interna Docker (evita hairpin NAT).
+    const fetchUrl =
+      allowInternalHttp && publicStorageUrl.trim()
+        ? rewriteOrigin(fotoUrl.trim(), supabaseUrl)
+        : fotoUrl;
+
     try {
-      const res = await fetchFn(fotoUrl, {
+      const res = await fetchFn(fetchUrl, {
         redirect: 'error',
         signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
       });

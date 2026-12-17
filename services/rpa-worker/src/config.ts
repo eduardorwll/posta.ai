@@ -7,6 +7,10 @@ export interface WorkerConfig {
   supabaseServiceRoleKey: string;
   ownerUserId: string;
   tailscalePublicUrl: string;
+  serverMode: 'supabase_cloud' | 'supabase_local';
+  supabaseAnonKey: string;
+  supabasePublicUrl: string;
+  workerPublicUrl: string;
   profilesDir: string;
   workerPort: number;
   workerId: string;
@@ -52,7 +56,16 @@ export function loadWorkerConfig(
     supabaseUrl,
     supabaseServiceRoleKey,
     ownerUserId,
-    tailscalePublicUrl: normalizeTailscaleServeUrl(env.TAILSCALE_SERVE_URL ?? ''),
+    tailscalePublicUrl: normalizeTailscaleServeUrl(
+      env.TAILSCALE_SERVE_URL || env.WORKER_PUBLIC_URL || ''
+    ),
+    serverMode:
+      (env.POSTA_AI_SERVER_MODE ?? '').trim() === 'supabase_local' ? 'supabase_local' : 'supabase_cloud',
+    supabaseAnonKey: (env.SUPABASE_ANON_KEY ?? '').trim(),
+    supabasePublicUrl: (env.SUPABASE_PUBLIC_URL ?? '').trim() || supabaseUrl,
+    workerPublicUrl:
+      (env.WORKER_PUBLIC_URL ?? '').trim().replace(/\/+$/, '') ||
+      normalizeTailscaleServeUrl(env.TAILSCALE_SERVE_URL ?? ''),
     profilesDir: env.PROFILES_DIR ?? '/data/profiles',
     workerPort: Number(env.WORKER_PORT ?? 3333),
     workerId: env.WORKER_ID ?? `worker-${hostname()}`,

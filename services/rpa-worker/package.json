@@ -12,9 +12,11 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",
-    "patchright": "^1.51.0"
+    "patchright": "^1.51.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0"
+    "@types/node": "^22.15.0",
+    "@types/qrcode": "^1.5.6"
   }
 }

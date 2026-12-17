@@ -182,7 +182,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    const imageParts = await downloadValidatedProductImages(produto.fotos, supabaseUrl, user.id);
+    const allowInternalHttp = Deno.env.get('ALLOW_INTERNAL_HTTP_STORAGE') === 'true';
+    const imageParts = await downloadValidatedProductImages(
+      produto.fotos,
+      supabaseUrl,
+      user.id,
+      fetch,
+      allowInternalHttp,
+      (Deno.env.get('SUPABASE_PUBLIC_URL') ?? '').trim().replace(/\/+$/, '')
+    );
     if (imageParts.length === 0) {
       return jsonResponse(
         {
