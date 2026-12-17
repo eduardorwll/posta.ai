@@ -134,7 +134,8 @@ export default function RootLayout() {
     }
 
     if (authPhase === 'password_recovery') {
-      if (!inAuthGroup || segments[1] !== 'redefinir-senha') {
+      const secondSegment = (segments as readonly string[])[1];
+      if (!inAuthGroup || secondSegment !== 'redefinir-senha') {
         router.replace('/(auth)/redefinir-senha' as never);
       }
       return;
