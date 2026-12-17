@@ -74,7 +74,7 @@ bunx supabase functions deploy send-email --no-verify-jwt --use-api
    ```bash
    tailscale serve --bg --https=443 http://127.0.0.1:3333
    ```
-3. Se houver erro de permissão em `./profiles` no host, reinicie o container (`bun run backend:up`) — o `docker-entrypoint.sh` ajusta `/data/profiles` para `pwuser` automaticamente.
+3. Se houver erro de permissão em `./profiles` no host (por exemplo, vindo de uma versão antiga que usava `pwuser` `1001:1001`), rode `bun run backend:up` — o `dev-stack.sh` propaga `WORKER_UID`/`WORKER_GID` do usuário atual (padrão `1000:1000`) e migra a propriedade de `./profiles` automaticamente antes do rebuild. Além disso, o [`metro.config.js`](../metro.config.js) bloqueia `services/` e `supabase/` no bundler Metro.
 
 ### Rollback Rápido
 - **Pré-auditoria/refatoração estrutural:** `git checkout backup/pre-audit-refactor`

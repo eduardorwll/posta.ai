@@ -88,20 +88,17 @@
 
 ---
 
-## 3. Worker RPA HTTP/WebSocket (`services/rpa-worker/src/httpServer.ts`)
+## 3. Worker RPA HTTP (`services/rpa-worker/src/httpServer.ts`)
 
 - **Transporte:** escuta localmente em `127.0.0.1:3333` e é publicado via `tailscale serve` HTTPS (`https://<host>.ts.net`).
 - **Headers de Autenticação (APIs de controle):** `Authorization: Bearer <supabase_user_jwt>` validado contra `POSTA_AI_OWNER_USER_ID`.
 
 | Rota | Auth | Comportamento & Respostas |
 |---|---|---|
-| `GET /health` | Pública na tailnet | `200 { ok, worker_id, active_channels, browser_phase, interactive_session, active_tickets, active_vnc_grants }` |
-| `POST /sessions/start` | Bearer JWT (owner) | Body `{ canal }`. `200 { status: "already_authenticated" }` ou `200 { status: "interactive_required", session_url, expires_at }` (ticket único TTL 5 min). `400` canal desabilitado, `401`/`403` auth/tenant, `409` outra sessão ativa, `502` falha sanitizada ao abrir navegador, `503` sem `TAILSCALE_SERVE_URL` ou em shutdown. |
-| `POST /sessions/cancel` | Bearer JWT (owner) | Body `{ canal? }`. `200 { ok: true, cancelled?: boolean, already_authenticated?: boolean }`. `409` se outro canal está em andamento. |
-| `GET /vnc/auth?ticket=<t>` | Ticket único (uso único) | Troca ticket por cookie `posta_vnc_grant` (`HttpOnly; SameSite=Lax; Path=/vnc; Max-Age=600; Secure`) + `200 text/html` com CSP nonce redirecionando para `/vnc/session`. `403` se inválido/expirado/replay. |
-| `GET /vnc/session` | Cookie `posta_vnc_grant` | `200 text/html` (CSP nonce, `X-Content-Type-Options: nosniff`) embutindo `/vnc/vnc.html` + polling de status. |
-| `GET /vnc/session-status` | Cookie `posta_vnc_grant` | `200 { phase, canal, authenticated }`. |
-| `GET/WS /vnc/*` | Cookie `posta_vnc_grant` | Proxy HTTP/WebSocket para noVNC interno (`127.0.0.1:6080`). `403` sem grant válido; `400` em cabeçalho inválido (sem crash). |
+| `GET /health` | Pública na tailnet | `200 { ok, worker_id, active_channels, browser_phase, active_canal }` |
+| `GET /sessions/status` | Bearer JWT (owner) | Read-only (não abre Chromium). `200 { ok: true, browser_phase, active_canal, channels: { [canal]: { status, ultima_validacao_at, ultimo_erro, has_local_profile } } }`. |
+| `POST /sessions/import-cookies` | Bearer JWT (owner) | Body `{ canal, cookies[] }` (cap `64 KB`, allowlist estrita por sufixo de domínio + RFC 6265bis). Valida em staging `/tmp/posta-ai-import-*` e persiste somente se autenticado: `200 { status: "connected" }` ou `200 { status: "verification_failed", error }`. `400` canal/cookies inválidos, `401`/`403` auth/tenant, `409` worker ocupado, `413` payload > 64 KB, `502` erro sanitizado, `503` em shutdown. |
+| `POST /sessions/verify` | Bearer JWT (owner) | Body `{ canal }`. Revalida perfil já salvo no disco na `verifyUrl` e atualiza `canal_sessoes`: `200 { status: "conectado" \| "desconectado" \| "expirado", authenticated: boolean }`. |
 
 ---
 

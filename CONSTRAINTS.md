@@ -1,6 +1,6 @@
 # Constraints — posta.ai
 
-Last reviewed: 2026-12-14 by @eduardorwll
+Last reviewed: 2026-12-16 by @eduardorwll
 
 ## Floor (always enforced, no setup required)
 
@@ -25,15 +25,16 @@ Last reviewed: 2026-12-14 by @eduardorwll
 
 ## Measured, not yet enforced (Ratchets by Layer — tolerance 0.5%)
 
-> Baseline recorded on 2026-12-14 via `bun run test:coverage` (`92 pass`, `528 expect()` calls).
+> Baseline recorded on 2026-12-16 via `bun run test:coverage` (`102 pass`, `661 expect()` calls).
 > Because Bun reports coverage only across imported modules, ratchets are tracked per layer rather than a single global ratio.
 
 | Layer / Module | Baseline Lines | Baseline Funcs | Direction |
 |---|---|---|---|
-| `src/domain/` (`authDeepLink`, `authErrors`, `authState`, `pricing`, `product`, `rpaChannels`, `syncPolicy`) | 87.7% avg (61.8%–98.5%) | 88.6% avg | must not fall |
-| `src/data/` (`catalogService`, `localDb`, `localSchema`, `rpaWorkerClient`) | 90.2% / 98.8% / 100% / 83.2% | 92.6% / 100% / 100% / 62.5% | must not fall |
+| `src/domain/` (`authDeepLink`, `authErrors`, `authState`, `channelSessionMachine`, `channelSpecs`, `pricing`, `probeMachine`, `product`, `rpaChannels`, `syncPolicy`) | 93.1% avg (82.4%–100%) | 95.3% avg | must not fall |
+| `src/data/` (`catalogService`, `localDb`, `localSchema`, `rpaWorkerClient`) | 90.2% / 98.8% / 100% / 96.4% | 92.6% / 100% / 100% / 66.7% | must not fall |
+| `modules/cookie-bridge/src/cookieBridgeCore.ts` | 94.1% | 100% | must not fall |
 | `src/lib/` (`defensiveFetch`, `secureChunkedStorage`) | 83.5% / 88.4% | 88.9% / 61.9% | must not fall |
-| `services/rpa-worker/src/` (`channelDetectors`, `config`, `httpServer`, `sessionMachine`, `sessionTokens`, `vncTemplates`) | 85.6%–100% | 83.3%–100% | must not fall |
+| `services/rpa-worker/src/` (`channelDetectors`, `config`, `httpServer`, `interactiveBrowserManager`, `sessionMachine`) | 86.4%–98.4% | 52.8%–100% | must not fall |
 | `supabase/functions/` (`enriquecer-produto/{gemini,mediaFetch,pricing}`, `send-email/template`) | 82.4%–97.4% | 55.6%–100% | must not fall |
 
 ## Exceptions (Dependency Audit Triage — `bun audit`)
@@ -43,4 +44,4 @@ Last reviewed: 2026-12-14 by @eduardorwll
 | A1 | `css-what@6.2.2` (`react-native-svg › css-select`) | Moderate (GHSA-4x64/2xp8/9j36) | Transitive via `react-native-svg`; app renders bundled Hugeicons SVGs only (no untrusted external CSS selectors). Track upstream `react-native-svg`. | @eduardorwll | 2027-03-14 |
 | A2 | `terser@5.51.2` (`@expo/metro-config`) | Moderate (GHSA-6jpm) | Build-time minifier (`sourcesContent` in sourcemaps); do not publish public sourcemaps with production artifacts. | @eduardorwll | 2027-03-14 |
 | A3 | `cross-spawn@7.0.6` (`eslint`, `@expo/spawn-async`) | 1 Critical, 2 High (GHSA-ghv9/m6qr/w3gc) | Windows batch-file injection only; dev/CLI only on Linux host and never bundled into Android/iOS runtime. | @eduardorwll | 2027-03-14 |
-| A4 | `node-forge@1.4.0`, `ws@7.5/8.22`, `minimatch@3.1/10.2` (`@expo/cli`, `eslint`, `react-devtools-core`) | High / Moderate / Low | Dev/CLI tooling only; forcing overrides risks breaking `expo-doctor` SDK 58 alignment. Re-audit on Expo SDK minor bumps. | @eduardorwll | 2027-03-14 |
+| A4 | `node-forge@1.4.0`, `ws@7.5/8.22`, `minimatch@3.1/10.2`, `semver@6.3/7.8` (`@expo/cli`, `eslint`, `react-devtools-core`, `react-native-reanimated`) | High / Moderate / Low | Dev/CLI tooling only; forcing overrides risks breaking `expo-doctor` SDK 58 alignment. Re-audit on Expo SDK minor bumps. | @eduardorwll | 2027-03-14 |

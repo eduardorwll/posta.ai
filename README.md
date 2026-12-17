@@ -27,9 +27,9 @@ Hub mobile C2C **offline-first** para vendedores pessoa física e brechós catal
 - **Blindagem de Sessão, Rede & Logout Seguro:**
   - Sessão Supabase protegida com `expo-secure-store` via `src/lib/secureAuthStorage.ts` (chunking UTF-8 $\le 1800\text{B}$, migração transparente do `AsyncStorage` legado e guarda SSR Web).
   - `src/lib/defensiveFetch.ts` com timeouts explícitos (`15s`/`45s`) e detecção de **Portal Cativo mesmo em HTTP 200 HTML**.
-  - Expiração involuntária de sessão preserva dados offline para re-login; logout explícito alerta sobre pendências e executa purga completa (`AbortController` → `expo-image` cache → `media_queue/` → SQLite `wal_checkpoint(TRUNCATE); VACUUM;` → Zustand).
-- **Worker RPA Docker + Coleta Dinâmica de Sessão via Tailscale (`services/rpa-worker/`):**
-  - Perfis persistentes (`launchPersistentContext`) isolados por `(user_id, canal)` na sua máquina Linux (zero cookies crus na nuvem), usuário não-root `pwuser` via `docker-entrypoint.sh`, proxy `/vnc/*` com cookie `HttpOnly; SameSite=Lax; Secure` e CSP por nonce em `/vnc/auth` e `/vnc/session`.
+  - Expiração involuntária de sessão preserva dados offline para re-login; logout explícito alerta sobre pendências e executa purga completa (`AbortController` → `expo-image` cache → `CookieBridge` WebView cookies → `media_queue/` → SQLite `wal_checkpoint(TRUNCATE); VACUUM;` → Zustand).
+- **Coleta In-App de Sessões & Worker RPA via Tailscale (`modules/cookie-bridge/` + `services/rpa-worker/`):**
+  - Coleta nativa no celular via popup modal `react-native-webview` + módulo local `CookieBridge` (lê `HttpOnly` em Android/iOS via Development Build `com.postaai.app`), com envio direto via Tailscale HTTPS (`POST /sessions/import-cookies`), validação em staging isolado e perfis persistentes isolados por `(user_id, canal)` na máquina Linux (zero cookies crus na nuvem, zero noVNC). FSMs explícitas eliminam estados órfãos ao abrir Configurações.
 
 ---
 
@@ -38,7 +38,7 @@ Hub mobile C2C **offline-first** para vendedores pessoa física e brechós catal
 - [`CONSTRAINTS.md`](CONSTRAINTS.md) — Contrato de qualidade, ratchets de cobertura e triagem do `bun audit`
 - [`docs/onboarding.md`](docs/onboarding.md) — Setup em máquina limpa, deploy/rotação de segredos e runbook
 - [`docs/api-contracts.md`](docs/api-contracts.md) — Contratos HTTP/WS das Edge Functions, Worker RPA e RPCs SQL
-- [`docs/adr/`](docs/adr/) — Decisões arquiteturais (ADR-0001 a ADR-0004)
+- [`docs/adr/`](docs/adr/) — Decisões arquiteturais (ADR-0001 a ADR-0005)
 
 ---
 

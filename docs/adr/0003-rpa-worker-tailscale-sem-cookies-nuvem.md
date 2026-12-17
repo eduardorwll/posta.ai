@@ -1,6 +1,6 @@
 # ADR-0003: Worker RPA Docker com Perfis Locais & Coleta Dinâmica via Tailscale Serve
 
-- **Status:** Aceito
+- **Status:** Aceito *(mecanismo de coleta substituído pelo [ADR-0005](0005-coleta-cookies-in-app-webview-e-fsm-explicita.md) — removido noVNC; invariante Zero Cookies na Nuvem preservado)*
 - **Data:** 2026-12-09 (revisado 2026-12-14)
 - **Contexto / Escopo:** Worker RPA (`services/rpa-worker/`), Tailscale & Supabase (`20261201000000_rpa_jobs_queue.sql`)
 
