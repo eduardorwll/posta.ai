@@ -24,7 +24,7 @@ read -r -p "URL HTTPS do worker (Tailscale Serve, opcional): " WURL
 supabase link --project-ref "$REF"
 supabase db push
 supabase functions deploy enriquecer-produto
-supabase functions deploy send-email
+supabase functions deploy send-email --no-verify-jwt
 supabase secrets set "GEMINI_API_KEY=$GEMINI"
 [[ -z "$RESEND" ]] || supabase secrets set "RESEND_API_KEY=$RESEND"
 
