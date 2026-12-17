@@ -6,7 +6,7 @@ import {
 } from 'node:http';
 
 import type { SimpleCookie, SupportedRpaChannel } from './channelDetectors.ts';
-import type { WorkerConfig } from './config.ts';
+import { isPlaceholderOwnerUserId, type WorkerConfig } from './config.ts';
 import { isLoopbackDirectRequest, renderPairHtml, type PairingSummary } from './pairingQr.ts';
 import {
   HttpPayloadError,
@@ -31,6 +31,7 @@ export interface WorkerServerDeps {
   >;
   persistence: Pick<BrowserSessionPersistence, 'listPersistedSessions'>;
   authenticateBearer: (req: IncomingMessage) => Promise<{ userId: string } | null>;
+  claimPendingOwner?: (userId: string) => void;
 }
 
 function sendJson(res: ServerResponse, status: number, payload: Record<string, unknown>): void {
@@ -71,7 +72,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 export function createWorkerServer(deps: WorkerServerDeps): Server {
-  const { config, browserManager, persistence, authenticateBearer, pairing } = deps;
+  const { config, browserManager, persistence, authenticateBearer, pairing, claimPendingOwner } = deps;
 
   const requireOwnerAuth = async (
     req: IncomingMessage,
@@ -81,6 +82,10 @@ export function createWorkerServer(deps: WorkerServerDeps): Server {
     if (!auth) {
       sendJson(res, 401, { error: 'Token Supabase inválido ou ausente.' });
       return null;
+    }
+    if (isPlaceholderOwnerUserId(config.ownerUserId)) {
+      config.ownerUserId = auth.userId;
+      claimPendingOwner?.(auth.userId);
     }
     if (auth.userId !== config.ownerUserId) {
       sendJson(res, 403, { error: 'Este worker pertence a outro vendedor.' });

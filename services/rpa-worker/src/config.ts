@@ -2,6 +2,12 @@ import { hostname } from 'node:os';
 
 import { getEnabledChannels, type SupportedRpaChannel } from './channelDetectors.ts';
 
+export const PLACEHOLDER_OWNER_USER_ID = '00000000-0000-4000-8000-000000000000';
+
+export function isPlaceholderOwnerUserId(ownerUserId: string): boolean {
+  return ownerUserId.trim().toLowerCase() === PLACEHOLDER_OWNER_USER_ID;
+}
+
 export interface WorkerConfig {
   supabaseUrl: string;
   supabaseServiceRoleKey: string;

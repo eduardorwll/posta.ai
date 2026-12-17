@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { createClient } from '@supabase/supabase-js';
 
 import type { SupportedRpaChannel } from './channelDetectors.ts';
-import { loadWorkerConfig, type WorkerConfig } from './config.ts';
+import { isPlaceholderOwnerUserId, loadWorkerConfig, type WorkerConfig } from './config.ts';
 import { createWorkerServer } from './httpServer.ts';
 import { buildPairingUri, renderStartupBanner, type PairingSummary } from './pairingQr.ts';
 import {
@@ -172,9 +172,47 @@ async function authenticateBearer(req: IncomingMessage): Promise<{ userId: strin
 
 let heartbeatInFlight = false;
 let pollInFlight = false;
+let ownerResolveInFlight = false;
+let pendingOwnerTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopPendingOwnerTimer(): void {
+  if (pendingOwnerTimer) {
+    clearInterval(pendingOwnerTimer);
+    pendingOwnerTimer = null;
+  }
+}
+
+async function resolvePendingOwnerIfNeeded(): Promise<boolean> {
+  if (!isPlaceholderOwnerUserId(config.ownerUserId)) {
+    stopPendingOwnerTimer();
+    return true;
+  }
+  if (ownerResolveInFlight || browserManager.isShuttingDown()) return false;
+  ownerResolveInFlight = true;
+  try {
+    const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1 });
+    if (error) {
+      console.warn('[rpa-worker] Aguardando criação de conta (falha ao listar usuários):', error.message);
+      return false;
+    }
+    const firstUser = data?.users?.[0];
+    if (!firstUser?.id) return false;
+    config.ownerUserId = firstUser.id;
+    stopPendingOwnerTimer();
+    console.log(`[rpa-worker] Dono detectado automaticamente: ${firstUser.id}`);
+    await persistence.reconcileStaleSessions(firstUser.id);
+    return true;
+  } catch (err) {
+    console.warn(`[rpa-worker] Exceção ao detectar dono: ${sanitizeErrorForLog(err)}`);
+    return false;
+  } finally {
+    ownerResolveInFlight = false;
+  }
+}
 
 async function publishHeartbeat(): Promise<void> {
   if (heartbeatInFlight || browserManager.isShuttingDown()) return;
+  if (!(await resolvePendingOwnerIfNeeded())) return;
   heartbeatInFlight = true;
   try {
     const { error } = await supabaseAdmin.from('worker_heartbeat').upsert(
@@ -202,6 +240,7 @@ async function pollPublicationQueue(): Promise<void> {
   if (
     !config.enableJobPolling ||
     pollInFlight ||
+    isPlaceholderOwnerUserId(config.ownerUserId) ||
     browserManager.isShuttingDown() ||
     browserManager.getState().phase !== 'idle'
   ) {
@@ -253,6 +292,14 @@ const server = createWorkerServer({
   persistence,
   authenticateBearer,
   pairing: { uri: pairingUri, summary: pairingSummary },
+  claimPendingOwner: (userId) => {
+    stopPendingOwnerTimer();
+    console.log(`[rpa-worker] Dono vinculado pela primeira requisição autenticada: ${userId}`);
+    void persistence.reconcileStaleSessions(userId).then(
+      () => publishHeartbeat(),
+      () => publishHeartbeat()
+    );
+  },
 });
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -261,6 +308,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 async function shutdown(signal: string): Promise<void> {
   if (browserManager.isShuttingDown()) return;
   console.log(`[rpa-worker] Recebido ${signal}. Encerrando sessões com segurança...`);
+  stopPendingOwnerTimer();
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (pollTimer) clearInterval(pollTimer);
 
@@ -283,9 +331,16 @@ process.on('SIGINT', () => {
 });
 
 async function bootstrap(): Promise<void> {
-  const reconciled = await persistence.reconcileStaleSessions(config.ownerUserId);
-  if (reconciled > 0) {
-    console.log(`[rpa-worker] Reconciliadas ${reconciled} sessão(ões) legada(s) em aguardando_login.`);
+  if (await resolvePendingOwnerIfNeeded()) {
+    const reconciled = await persistence.reconcileStaleSessions(config.ownerUserId);
+    if (reconciled > 0) {
+      console.log(`[rpa-worker] Reconciliadas ${reconciled} sessão(ões) legada(s) em aguardando_login.`);
+    }
+  } else {
+    console.log('[rpa-worker] Aguardando criação da primeira conta para vincular dono automaticamente...');
+    pendingOwnerTimer = setInterval(() => {
+      void publishHeartbeat();
+    }, 5_000);
   }
 
   heartbeatTimer = setInterval(() => {

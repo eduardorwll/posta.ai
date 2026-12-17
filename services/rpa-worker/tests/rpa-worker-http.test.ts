@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { SupportedRpaChannel } from '../src/channelDetectors.ts';
-import { loadWorkerConfig, normalizeTailscaleServeUrl } from '../src/config.ts';
+import {
+  PLACEHOLDER_OWNER_USER_ID,
+  loadWorkerConfig,
+  normalizeTailscaleServeUrl,
+} from '../src/config.ts';
 import { createWorkerServer } from '../src/httpServer.ts';
 import {
   buildPairingUri,
@@ -599,5 +603,56 @@ describe('RPA Worker /health, /pair e QR de pareamento', () => {
     const banner = await renderStartupBanner(built.ok ? built.uri : null, summary);
     expect(banner).not.toContain(anon);
     expect(banner).not.toContain('postaaiapp://');
+  });
+
+  it('vincula automaticamente o primeiro usuário autenticado quando ownerUserId é placeholder', async () => {
+    let currentAuthId = 'first-user-uuid';
+    const claimed: string[] = [];
+    const config = {
+      workerId: 'worker-test',
+      ownerUserId: PLACEHOLDER_OWNER_USER_ID,
+      tailscalePublicUrl: 'https://test.ts.net',
+      activeChannels: ['enjoei'] as SupportedRpaChannel[],
+      serverMode: 'supabase_local' as const,
+    };
+    const tempRoot = await mkdtemp(join(tmpdir(), 'posta-worker-claim-'));
+    try {
+      const persistence: BrowserSessionPersistence = {
+        upsertSessionStatus: async () => {},
+        requeueReauthJobs: async () => {},
+        reconcileStaleSessions: async () => 0,
+        listPersistedSessions: async () => ({
+          enjoei: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+          facebook_marketplace: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+          olx: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+        }),
+      };
+      const browserManager = new InteractiveBrowserManager({ profilesDir: tempRoot, persistence });
+      const server = createWorkerServer({
+        config,
+        browserManager,
+        persistence,
+        authenticateBearer: async () => ({ userId: currentAuthId }),
+        claimPendingOwner: (userId) => claimed.push(userId),
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const { port } = server.address() as AddressInfo;
+
+      const first = await fetch(`http://127.0.0.1:${port}/sessions/status`, {
+        headers: { Authorization: 'Bearer token-1' },
+      });
+      expect(first.status).toBe(200);
+      expect(config.ownerUserId).toBe('first-user-uuid');
+      expect(claimed).toEqual(['first-user-uuid']);
+
+      currentAuthId = 'second-user-uuid';
+      const second = await fetch(`http://127.0.0.1:${port}/sessions/status`, {
+        headers: { Authorization: 'Bearer token-2' },
+      });
+      expect(second.status).toBe(403);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
   });
 });
