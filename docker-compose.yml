@@ -1,5 +1,5 @@
 # posta.ai — modo padrão BYOS Nuvem: sobe apenas o rpa-worker (QR de pareamento no boot).
-# Pré-requisito: `.env` na raiz (gerado por scripts/setup-byos-cloud.sh ou copiado de .env.example).
+# Pré-requisito: `.env` na raiz (gerado por scripts/up-cloud.sh ou copiado de .env.example).
 # Modo local: docker compose -f docker-compose.yml -f docker-compose.local-supabase.yml up -d (ou scripts/up-local.sh)
 services:
   rpa-worker:

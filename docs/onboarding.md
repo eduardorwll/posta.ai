@@ -92,18 +92,13 @@ O APK público do `posta.ai` não contém chaves de servidor nem de IA embutidas
 2. Na raiz do repositório, execute:
 
 ```bash
-bash scripts/setup-byos-cloud.sh
+bash scripts/up-cloud.sh
 ```
 
-O script aplica as migrations em `supabase/migrations/`, faz deploy de `enriquecer-produto` e `send-email`, registra `GEMINI_API_KEY` (e opcionalmente `RESEND_API_KEY`) como secrets no seu projeto e grava o `.env` do worker.
+O script aplica as migrations em `supabase/migrations/`, faz deploy de `enriquecer-produto` e `send-email`, registra `GEMINI_API_KEY` (e opcionalmente `RESEND_API_KEY`) como secrets no seu projeto , grava o `.env` do worker, sobe o RPA Worker em Docker e abre `http://127.0.0.1:3333/pair` com o QR Code.
 
-3. Suba o RPA Worker em Docker:
-
-```bash
-docker compose up -d
-```
-
-4. Escaneie o **QR Code** impresso em `docker compose logs rpa-worker` (ou abra `http://127.0.0.1:3333/pair` no PC) usando o app.
+3. Escaneie o **QR Code** da página aberta (ou do terminal: `docker compose logs rpa-worker`) usando o app.
+4. Para desligar o worker: `bash scripts/down-cloud.sh` (o projeto Supabase não é afetado).
 
 ### Modo 2 — 100% Local com Docker Enxuto (Sem conta na nuvem)
 1. Opcionalmente informe `GEMINI_API_KEY` no `.env` raiz caso queira enriquecimento com IA.

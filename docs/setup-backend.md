@@ -47,15 +47,21 @@ Crie um projeto no [Supabase](https://supabase.com/dashboard) e anote:
 
 ```bash
 supabase login
-bash scripts/setup-byos-cloud.sh
+bash scripts/up-cloud.sh
 ```
 
-O script pede as chaves, vincula o projeto, aplica as migrações, publica as funções `enriquecer-produto` e `send-email`, salva os segredos e gera o `.env`.
+O script pede as chaves, vincula o projeto, aplica as migrações, publica as funções `enriquecer-produto` e `send-email`, salva os segredos, gera o `.env`, sobe o `rpa-worker` no Docker e abre `http://127.0.0.1:3333/pair` com o QR Code. Se o `.env` já existir, ele é reaproveitado (rodar de novo é seguro).
+
+Para desligar o worker (o projeto Supabase não é afetado):
+
+```bash
+bash scripts/down-cloud.sh
+```
 
 Quando pedir o **UUID do usuário dono**:
 
 - se você já tem uma conta, copie o UUID em **Authentication → Users**;
-- se ainda não tem, informe `00000000-0000-4000-8000-000000000000`. O worker adota o primeiro usuário cadastrado no projeto. Depois, grave o UUID real em `POSTA_AI_OWNER_USER_ID` no `.env`.
+- se já existirem contas no projeto, o script as lista para você escolher; se ainda não tem, deixe pendente (`00000000-0000-4000-8000-000000000000`). O worker adota o primeiro usuário cadastrado no projeto. Depois, grave o UUID real em `POSTA_AI_OWNER_USER_ID` no `.env`.
 
 ### 2.3 Configurar o Auth Hook (e-mails)
 
