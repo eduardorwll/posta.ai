@@ -1,9 +1,12 @@
 # Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
 
+# docs: versiona apenas os arquivos listados abaixo
 docs/*
 !docs/adr/
 !docs/api-contracts.md
 !docs/onboarding.md
+!docs/setup-backend.md
+!docs/assets/
 
 # dependencies
 node_modules/
