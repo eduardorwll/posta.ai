@@ -232,7 +232,7 @@ export default function ProdutosScreen() {
                 <AppButton
                   label="Cadastrar Primeiro Produto"
                   variant="primary"
-                  fullWidth={false}
+                  fullWidth={true}
                   icon={
                     <HugeiconsIcon
                       icon={PlusSignIcon}
