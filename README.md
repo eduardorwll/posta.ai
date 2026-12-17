@@ -98,8 +98,8 @@ cd posta.ai
 
 ```bash
 supabase login
-bash scripts/setup-byos-cloud.sh
-docker compose up -d --build
+bash scripts/up-cloud.sh      # sobe o worker e abre a página do QR
+bash scripts/down-cloud.sh    # desliga o worker
 ```
 
 **Local**
