@@ -1,17 +1,46 @@
-import { validateHttpsWorkerUrl, type CanalVenda } from '@/domain/rpaChannels';
+import {
+  validateHttpsWorkerUrl,
+  type CanalVenda,
+  type DurableChannelStatus,
+  type SimpleCookie,
+} from '@/domain/rpaChannels';
 import { createDefensiveFetch } from '@/lib/defensiveFetch';
 
-export type DynamicSessionStartResult =
-  | { alreadyAuthenticated: true }
-  | { alreadyAuthenticated: false; sessionUrl: string; expiresAt: string };
+export type CookieImportOutcome =
+  | { status: 'connected' }
+  | { status: 'verification_failed'; error: string };
+
+export interface WorkerChannelStatusSnapshot {
+  status: DurableChannelStatus;
+  ultima_validacao_at: string | null;
+  ultimo_erro: string | null;
+  has_local_profile: boolean;
+}
+
+export interface WorkerSessionsStatusResponse {
+  ok: boolean;
+  browser_phase: string;
+  active_canal: CanalVenda | null;
+  channels: Partial<Record<CanalVenda, WorkerChannelStatusSnapshot>>;
+}
+
+export interface WorkerVerifyResponse {
+  status: DurableChannelStatus;
+  authenticated: boolean;
+}
 
 export interface WorkerAuthProvider {
   getAccessToken(): Promise<string>;
   refreshAccessToken(): Promise<string | null>;
 }
 
-const defaultWorkerFetch = createDefensiveFetch(globalThis.fetch, {
-  apiTimeoutMs: 35_000,
+const statusWorkerFetch = createDefensiveFetch(globalThis.fetch, {
+  apiTimeoutMs: 4_000,
+  uploadTimeoutMs: 4_000,
+});
+
+const mutationWorkerFetch = createDefensiveFetch(globalThis.fetch, {
+  apiTimeoutMs: 40_000,
   uploadTimeoutMs: 45_000,
 });
 
@@ -33,37 +62,33 @@ export function normalizeWorkerNetworkError(err: unknown): Error {
     : new Error('Falha ao comunicar com o publicador local via Tailscale.');
 }
 
-async function postChannelAction(
-  endpoint: string,
-  canal: CanalVenda,
-  accessToken: string,
-  fetchFn: typeof fetch
-): Promise<Response> {
-  return fetchFn(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({ canal }),
-  });
-}
+async function callWorkerWithAuthRetry(params: {
+  endpoint: string;
+  method: 'GET' | 'POST';
+  body?: Record<string, unknown>;
+  auth: WorkerAuthProvider;
+  fetchFn: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<Response> {
+  const send = async (token: string) =>
+    params.fetchFn(params.endpoint, {
+      method: params.method,
+      headers: {
+        ...(params.body ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${token}`,
+      },
+      ...(params.body ? { body: JSON.stringify(params.body) } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
 
-async function callWorkerEndpointWithAuthRetry(
-  endpoint: string,
-  canal: CanalVenda,
-  auth: WorkerAuthProvider,
-  fetchFn: typeof fetch
-): Promise<Response> {
-  let accessToken = await auth.getAccessToken();
-
+  let accessToken = await params.auth.getAccessToken();
   try {
-    let response = await postChannelAction(endpoint, canal, accessToken, fetchFn);
+    let response = await send(accessToken);
     if (response.status === 401) {
-      const refreshed = await auth.refreshAccessToken();
+      const refreshed = await params.auth.refreshAccessToken();
       if (refreshed) {
         accessToken = refreshed;
-        response = await postChannelAction(endpoint, canal, accessToken, fetchFn);
+        response = await send(accessToken);
       }
     }
     return response;
@@ -72,78 +97,101 @@ async function callWorkerEndpointWithAuthRetry(
   }
 }
 
-export async function requestWorkerChannelSession(params: {
-  canal: CanalVenda;
+export async function fetchWorkerSessionsStatus(params: {
   workerBaseUrl: string;
   auth: WorkerAuthProvider;
   fetchFn?: typeof fetch;
-}): Promise<DynamicSessionStartResult> {
+  signal?: AbortSignal;
+}): Promise<WorkerSessionsStatusResponse> {
   const safeBaseUrl = validateHttpsWorkerUrl(params.workerBaseUrl);
-  const endpoint = `${safeBaseUrl}/sessions/start`;
-  const response = await callWorkerEndpointWithAuthRetry(
-    endpoint,
-    params.canal,
-    params.auth,
-    params.fetchFn ?? defaultWorkerFetch
-  );
+  const response = await callWorkerWithAuthRetry({
+    endpoint: `${safeBaseUrl}/sessions/status`,
+    method: 'GET',
+    auth: params.auth,
+    fetchFn: params.fetchFn ?? statusWorkerFetch,
+    signal: params.signal,
+  });
+
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+    throw new Error(
+      body.error || body.message || `Falha ao consultar status do publicador (HTTP ${response.status}).`
+    );
+  }
+
+  return (await response.json()) as WorkerSessionsStatusResponse;
+}
+
+export async function importWorkerChannelCookies(params: {
+  canal: CanalVenda;
+  cookies: readonly SimpleCookie[];
+  workerBaseUrl: string;
+  auth: WorkerAuthProvider;
+  fetchFn?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<CookieImportOutcome> {
+  const safeBaseUrl = validateHttpsWorkerUrl(params.workerBaseUrl);
+  const response = await callWorkerWithAuthRetry({
+    endpoint: `${safeBaseUrl}/sessions/import-cookies`,
+    method: 'POST',
+    body: {
+      canal: params.canal,
+      cookies: params.cookies,
+    },
+    auth: params.auth,
+    fetchFn: params.fetchFn ?? mutationWorkerFetch,
+    signal: params.signal,
+  });
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
     throw new Error(
       body.error ||
         body.message ||
-        `Falha ao abrir sessão no publicador (HTTP ${response.status}).`
+        `Falha ao importar cookies no publicador (HTTP ${response.status}).`
     );
   }
 
-  const data = (await response.json()) as {
-    status?: string;
-    session_url?: string;
-    expires_at?: string;
-  };
-  if (data.status === 'already_authenticated') {
-    return { alreadyAuthenticated: true };
-  }
-  if (!data.session_url || !data.expires_at) {
-    throw new Error('Resposta inválida do publicador ao iniciar sessão interativa.');
+  const data = (await response.json()) as { status?: string; error?: string };
+  if (data.status === 'connected') {
+    return { status: 'connected' };
   }
 
-  validateHttpsWorkerUrl(data.session_url);
   return {
-    alreadyAuthenticated: false,
-    sessionUrl: data.session_url,
-    expiresAt: data.expires_at,
+    status: 'verification_failed',
+    error:
+      data.error ||
+      'Não foi possível confirmar o login no site pelo computador. Tente entrar novamente.',
   };
 }
 
-export async function cancelWorkerChannelSession(params: {
+export async function verifyWorkerChannelSession(params: {
   canal: CanalVenda;
   workerBaseUrl: string;
   auth: WorkerAuthProvider;
   fetchFn?: typeof fetch;
-}): Promise<{ ok: boolean; alreadyAuthenticated?: boolean }> {
+  signal?: AbortSignal;
+}): Promise<WorkerVerifyResponse> {
   const safeBaseUrl = validateHttpsWorkerUrl(params.workerBaseUrl);
-  const endpoint = `${safeBaseUrl}/sessions/cancel`;
-  const response = await callWorkerEndpointWithAuthRetry(
-    endpoint,
-    params.canal,
-    params.auth,
-    params.fetchFn ?? defaultWorkerFetch
-  );
+  const response = await callWorkerWithAuthRetry({
+    endpoint: `${safeBaseUrl}/sessions/verify`,
+    method: 'POST',
+    body: { canal: params.canal },
+    auth: params.auth,
+    fetchFn: params.fetchFn ?? mutationWorkerFetch,
+    signal: params.signal,
+  });
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
     throw new Error(
-      body.error || body.message || `Falha ao cancelar sessão (HTTP ${response.status}).`
+      body.error || body.message || `Falha ao revalidar canal (HTTP ${response.status}).`
     );
   }
 
-  const data = (await response.json().catch(() => ({}))) as {
-    ok?: boolean;
-    already_authenticated?: boolean;
-  };
+  const data = (await response.json()) as { status?: DurableChannelStatus; authenticated?: boolean };
   return {
-    ok: data.ok !== false,
-    alreadyAuthenticated: data.already_authenticated,
+    status: data.status ?? 'expirado',
+    authenticated: Boolean(data.authenticated),
   };
 }

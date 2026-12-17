@@ -1,0 +1,7 @@
+{
+  "name": "cookie-bridge",
+  "version": "1.0.0",
+  "description": "Local Expo module bridging WebView native cookie stores for Android CookieManager and iOS WKHTTPCookieStore.",
+  "main": "src/index.ts",
+  "private": true
+}

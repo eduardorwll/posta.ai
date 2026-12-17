@@ -7,8 +7,11 @@
     "icon": "./assets/images/icon.png",
     "scheme": "postaaiapp",
     "userInterfaceStyle": "automatic",
-    "ios": {},
+    "ios": {
+      "bundleIdentifier": "com.postaai.app"
+    },
     "android": {
+      "package": "com.postaai.app",
       "adaptiveIcon": {
         "backgroundColor": "#1F6F5B",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -52,7 +55,7 @@
       "expo-font",
       "expo-image",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-dev-client"
     ],
     "experiments": {
       "typedRoutes": true,

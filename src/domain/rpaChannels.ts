@@ -1,6 +1,19 @@
 export type CanalVenda = 'enjoei' | 'facebook_marketplace' | 'olx';
-export type StatusSessaoCanal = 'desconectado' | 'aguardando_login' | 'conectado' | 'expirado';
+export type DurableChannelStatus = 'desconectado' | 'conectado' | 'expirado';
+/** Inclui 'aguardando_login' apenas para leitura legada do banco antes da reconciliação. */
+export type StatusSessaoCanal = DurableChannelStatus | 'aguardando_login';
 export type ChannelBadgeTone = 'success' | 'danger' | 'warning' | 'lavender';
+
+export interface SimpleCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  expires?: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None';
+}
 
 export interface CanalMetadata {
   id: CanalVenda;
@@ -10,21 +23,22 @@ export interface CanalMetadata {
 }
 
 export const RPA_CHANNELS: readonly CanalMetadata[] = [
-  { id: 'enjoei', nome: 'Enjoei', modo: 'Playwright · Principal', opcional: false },
+  { id: 'enjoei', nome: 'Enjoei', modo: 'Coleta no celular · Principal', opcional: false },
   {
     id: 'facebook_marketplace',
     nome: 'Facebook Marketplace',
-    modo: 'Playwright · Principal',
+    modo: 'Coleta no celular · Principal',
     opcional: false,
   },
-  { id: 'olx', nome: 'OLX', modo: 'Playwright · Opcional', opcional: true },
+  { id: 'olx', nome: 'OLX', modo: 'Coleta no celular · Opcional', opcional: true },
 ] as const;
 
 export interface CanalSessaoInfo {
   canal: CanalVenda;
-  status: StatusSessaoCanal;
+  status: DurableChannelStatus;
   ultima_validacao_at: string | null;
   ultimo_erro: string | null;
+  has_local_profile?: boolean;
 }
 
 export function createDefaultChannelSessions(): Record<CanalVenda, CanalSessaoInfo> {
@@ -50,7 +64,7 @@ export function createDefaultChannelSessions(): Record<CanalVenda, CanalSessaoIn
   };
 }
 
-export function getChannelStatusBadge(status: StatusSessaoCanal): {
+export function getChannelStatusBadge(status: DurableChannelStatus): {
   label: string;
   tone: ChannelBadgeTone;
 } {
@@ -59,9 +73,7 @@ export function getChannelStatusBadge(status: StatusSessaoCanal): {
       return { label: 'Conectado', tone: 'success' };
     case 'expirado':
       return { label: 'Expirado', tone: 'danger' };
-    case 'aguardando_login':
-      return { label: 'Aguardando…', tone: 'warning' };
-    default:
+    case 'desconectado':
       return { label: 'Desconectado', tone: 'lavender' };
   }
 }

@@ -5,7 +5,17 @@ import {
   deriveAuthFlags,
   transitionAuthState,
 } from '@/domain/authState';
+import {
+  INITIAL_CHANNEL_PANEL_STATE,
+  reconcilePersistedChannelStatus,
+  transitionChannelPanelState,
+} from '@/domain/channelSessionMachine';
+import {
+  createInitialProbeState,
+  transitionProbeState,
+} from '@/domain/probeMachine';
 import { canTransitionProductStatus, canTriggerProductAi } from '@/domain/product';
+import { createDefaultChannelSessions } from '@/domain/rpaChannels';
 import {
   canTriggerAiEnrichment,
   deriveSyncBannerState,
@@ -25,86 +35,311 @@ const WIFI_OK: NetworkSnapshot = {
 };
 
 describe('BrowserSessionState (Worker RPA — sessionMachine.ts)', () => {
-  it('trava sincronamente em launching e impede concorrência de SingletonLock', () => {
+  it('trava sincronamente em importing_cookies/verifying_profile/running_job e impede concorrência', () => {
     const first = transitionBrowserSession(INITIAL_BROWSER_SESSION_STATE, {
-      type: 'BEGIN_LAUNCH',
+      type: 'BEGIN_IMPORT_COOKIES',
       userId: 'u1',
       canal: 'enjoei',
       nowMs: 1_000,
     });
     expect(first.accepted).toBe(true);
-    expect(first.state.phase).toBe('launching');
+    expect(first.state.phase).toBe('importing_cookies');
 
-    const concurrent = transitionBrowserSession(first.state, {
-      type: 'BEGIN_LAUNCH',
+    const concurrentVerify = transitionBrowserSession(first.state, {
+      type: 'BEGIN_VERIFY_PROFILE',
       userId: 'u1',
       canal: 'facebook_marketplace',
       nowMs: 1_001,
     });
-    expect(concurrent.accepted).toBe(false);
-    expect(concurrent.state.phase).toBe('launching');
-  });
+    expect(concurrentVerify.accepted).toBe(false);
+    expect(concurrentVerify.state.phase).toBe('importing_cookies');
 
-  it('acumula URL pendente durante verifying e re-verifica sem perder redirect SSO', () => {
-    let state = transitionBrowserSession(INITIAL_BROWSER_SESSION_STATE, {
-      type: 'BEGIN_LAUNCH',
+    const concurrentJob = transitionBrowserSession(first.state, {
+      type: 'BEGIN_JOB',
       userId: 'u1',
       canal: 'enjoei',
-      nowMs: 1_000,
-    }).state;
-    state = transitionBrowserSession(state, { type: 'LAUNCH_READY' }).state;
-
-    const nav1 = transitionBrowserSession(state, {
-      type: 'NAVIGATION_DETECTED',
-      url: 'https://www.enjoei.com.br/usuario/identifique-se',
+      jobId: 'job-1',
+      nowMs: 1_002,
     });
-    expect(nav1.accepted).toBe(true);
-    expect(nav1.state.phase).toBe('verifying');
+    expect(concurrentJob.accepted).toBe(false);
 
-    // Novo redirect chega enquanto `cookies()` ainda está pendente
-    const nav2 = transitionBrowserSession(nav1.state, {
-      type: 'NAVIGATION_DETECTED',
-      url: 'https://www.enjoei.com.br/vender',
+    const closing = transitionBrowserSession(first.state, {
+      type: 'BEGIN_CLOSE',
+      authenticated: true,
     });
-    expect(nav2.accepted).toBe(false);
-
-    const doneUnauth = transitionBrowserSession(nav2.state, { type: 'VERIFY_UNAUTHENTICATED' });
-    expect(doneUnauth.accepted).toBe(true);
-    expect(doneUnauth.state.phase).toBe('awaiting_login');
-    expect(doneUnauth.recheckUrl).toBe('https://www.enjoei.com.br/vender');
-  });
-
-  it('preserva authenticated_flushing no fechamento e impede ressurreição após close', () => {
-    let state = transitionBrowserSession(INITIAL_BROWSER_SESSION_STATE, {
-      type: 'BEGIN_LAUNCH',
-      userId: 'u1',
-      canal: 'facebook_marketplace',
-      nowMs: 1_000,
-    }).state;
-    state = transitionBrowserSession(state, { type: 'LAUNCH_READY' }).state;
-    state = transitionBrowserSession(state, {
-      type: 'NAVIGATION_DETECTED',
-      url: 'https://m.facebook.com/home.php',
-    }).state;
-    state = transitionBrowserSession(state, { type: 'VERIFY_AUTHENTICATED' }).state;
-    expect(state.phase).toBe('authenticated_flushing');
-
-    const closing = transitionBrowserSession(state, { type: 'BEGIN_CLOSE' });
     expect(closing.accepted).toBe(true);
     expect(closing.state.phase).toBe('closing');
     if (closing.state.phase === 'closing') {
       expect(closing.state.authenticated).toBe(true);
     }
 
-    // Evento tardio não ressuscita sessão em fechamento
-    const lateUnauth = transitionBrowserSession(closing.state, {
-      type: 'VERIFY_UNAUTHENTICATED',
-    });
-    expect(lateUnauth.accepted).toBe(false);
-    expect(lateUnauth.state.phase).toBe('closing');
-
     const finished = transitionBrowserSession(closing.state, { type: 'FINISH_CLOSE' });
+    expect(finished.accepted).toBe(true);
     expect(finished.state.phase).toBe('idle');
+  });
+
+  it('suporta BEGIN_VERIFY_PROFILE e BEGIN_JOB e impede FINISH_CLOSE fora de closing', () => {
+    const noFinish = transitionBrowserSession(INITIAL_BROWSER_SESSION_STATE, {
+      type: 'FINISH_CLOSE',
+    });
+    expect(noFinish.accepted).toBe(false);
+
+    const verifying = transitionBrowserSession(INITIAL_BROWSER_SESSION_STATE, {
+      type: 'BEGIN_VERIFY_PROFILE',
+      userId: 'u1',
+      canal: 'olx',
+      nowMs: 2_000,
+    });
+    expect(verifying.accepted).toBe(true);
+    expect(verifying.state.phase).toBe('verifying_profile');
+
+    let idleAgain = transitionBrowserSession(verifying.state, {
+      type: 'BEGIN_CLOSE',
+      authenticated: false,
+    }).state;
+    idleAgain = transitionBrowserSession(idleAgain, { type: 'FINISH_CLOSE' }).state;
+    expect(idleAgain.phase).toBe('idle');
+
+    const job = transitionBrowserSession(idleAgain, {
+      type: 'BEGIN_JOB',
+      userId: 'u1',
+      canal: 'facebook_marketplace',
+      jobId: 'j-99',
+      nowMs: 3_000,
+    });
+    expect(job.accepted).toBe(true);
+    expect(job.state.phase).toBe('running_job');
+  });
+});
+
+describe('ChannelPanelMachineState (src/domain/channelSessionMachine.ts)', () => {
+  it('verificação passiva reconcilia aguardando_login legado sem iniciar coleta nem exibir cancelar', () => {
+    expect(reconcilePersistedChannelStatus('aguardando_login', null)).toBe('desconectado');
+    expect(reconcilePersistedChannelStatus('aguardando_login', '2026-12-01T10:00:00Z')).toBe(
+      'expirado'
+    );
+
+    const rawSessions = createDefaultChannelSessions();
+    const withLegacy = {
+      ...rawSessions,
+      enjoei: {
+        ...rawSessions.enjoei,
+        status: 'aguardando_login' as const,
+      },
+    };
+
+    const loaded = transitionChannelPanelState(INITIAL_CHANNEL_PANEL_STATE, {
+      type: 'STATUS_LOADED',
+      requestSeq: INITIAL_CHANNEL_PANEL_STATE.requestSeq,
+      worker: { online: false },
+      sessions: withLegacy as unknown as ReturnType<typeof createDefaultChannelSessions>,
+      diagnosticError: null,
+    });
+
+    expect(loaded.phase).toBe('idle');
+    expect(loaded.sessions.enjoei.status).toBe('desconectado');
+
+    // Resposta obsoleta é descartada
+    const refreshed = transitionChannelPanelState(loaded, { type: 'REFRESH_REQUESTED' });
+    const stale = transitionChannelPanelState(refreshed, {
+      type: 'STATUS_LOADED',
+      requestSeq: loaded.requestSeq,
+      worker: { online: true },
+      sessions: createDefaultChannelSessions(),
+      diagnosticError: null,
+    });
+    expect(stale.phase).toBe('checking_status');
+  });
+
+  it('protege fluxo 2FA contra APP_FOREGROUND, evita corrida de extração e preserva cookies no sync_failed', () => {
+    let state = transitionChannelPanelState(INITIAL_CHANNEL_PANEL_STATE, {
+      type: 'STATUS_LOADED',
+      requestSeq: 1,
+      worker: { online: true, tailscaleUrl: 'https://pc.tailnet.ts.net' },
+      sessions: createDefaultChannelSessions(),
+      diagnosticError: null,
+    });
+
+    state = transitionChannelPanelState(state, {
+      type: 'USER_TAPPED_CHANNEL',
+      canal: 'enjoei',
+      mode: 'connect',
+    });
+    expect(state.phase).toBe('collecting');
+
+    state = transitionChannelPanelState(state, { type: 'MODAL_READY' });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('awaiting_user_login');
+    }
+
+    // Usuário troca para app SMS/Authenticator e volta -> APP_FOREGROUND não interrompe coleta!
+    state = transitionChannelPanelState(state, { type: 'APP_FOREGROUND' });
+    expect(state.phase).toBe('collecting');
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('awaiting_user_login');
+    }
+
+    // Trava síncrona contra múltiplos onNavigationStateChange
+    state = transitionChannelPanelState(state, { type: 'AUTH_CANDIDATE_DETECTED' });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('extracting_cookies');
+    }
+
+    const cookies = [{ name: 'enjoei_token', value: 'tok_123456', domain: '.enjoei.com.br' }];
+    state = transitionChannelPanelState(state, { type: 'COOKIES_CAPTURED', cookies });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('syncing_to_worker');
+    }
+
+    // Queda do Tailscale preserva pendingCookies para retry em 1 toque
+    state = transitionChannelPanelState(state, {
+      type: 'IMPORT_NETWORK_ERROR',
+      error: 'Tailscale inacessível',
+    });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('sync_failed');
+      expect(state.pendingCookies).toEqual(cookies);
+    }
+
+    state = transitionChannelPanelState(state, { type: 'RETRY_IMPORT_TAPPED' });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('syncing_to_worker');
+    }
+
+    state = transitionChannelPanelState(state, {
+      type: 'IMPORT_SUCCEEDED',
+      validatedAt: '2026-12-16T19:00:00Z',
+    });
+    expect(state.phase).toBe('checking_status');
+    expect(state.sessions.enjoei.status).toBe('conectado');
+  });
+
+  it('cobre todos os ramos restantes da ChannelPanelMachineState (verify, erros, OAuth, cookies_not_ready, dismiss)', () => {
+    // STATUS_LOAD_FAILED -> error -> USER_TAPPED_CHANNEL(verify) -> VERIFY_COMPLETED -> idle
+    let state = transitionChannelPanelState(INITIAL_CHANNEL_PANEL_STATE, {
+      type: 'STATUS_LOAD_FAILED',
+      requestSeq: INITIAL_CHANNEL_PANEL_STATE.requestSeq,
+      error: 'Falha de rede',
+    });
+    expect(state.phase).toBe('error');
+
+    state = transitionChannelPanelState(state, {
+      type: 'USER_TAPPED_CHANNEL',
+      canal: 'enjoei',
+      mode: 'verify',
+    });
+    expect(state.phase).toBe('verifying_channel');
+
+    // Ignora USER_TAPPED_CHANNEL enquanto verificando
+    expect(
+      transitionChannelPanelState(state, {
+        type: 'USER_TAPPED_CHANNEL',
+        canal: 'olx',
+        mode: 'connect',
+      }).phase
+    ).toBe('verifying_channel');
+
+    state = transitionChannelPanelState(state, {
+      type: 'VERIFY_COMPLETED',
+      canal: 'enjoei',
+      status: 'conectado',
+      error: null,
+    });
+    expect(state.phase).toBe('idle');
+    expect(state.sessions.enjoei.status).toBe('conectado');
+
+    // Fluxo de COLLECTION_BLOCKED quando não há CookieBridge/worker
+    state = transitionChannelPanelState(state, {
+      type: 'USER_TAPPED_CHANNEL',
+      canal: 'olx',
+      mode: 'connect',
+    });
+    state = transitionChannelPanelState(state, {
+      type: 'COLLECTION_BLOCKED',
+      error: 'Requer Dev Build',
+    });
+    expect(state.phase).toBe('idle');
+    expect(state.actionError).toBe('Requer Dev Build');
+
+    // OAuth bloqueado, cookies not ready, verification_failed -> retry_login -> dismiss
+    state = transitionChannelPanelState(state, {
+      type: 'USER_TAPPED_CHANNEL',
+      canal: 'facebook_marketplace',
+      mode: 'connect',
+    });
+    state = transitionChannelPanelState(state, { type: 'MODAL_READY' });
+    state = transitionChannelPanelState(state, {
+      type: 'OAUTH_BLOCKED_DETECTED',
+      notice: 'Use e-mail e senha.',
+    });
+    if (state.phase === 'collecting') {
+      expect(state.modalNotice).toBe('Use e-mail e senha.');
+    }
+
+    state = transitionChannelPanelState(state, { type: 'USER_CONFIRMED_LOGIN' });
+    state = transitionChannelPanelState(state, {
+      type: 'COOKIES_NOT_READY',
+      notice: 'Conclua o login.',
+    });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('awaiting_user_login');
+      expect(state.modalNotice).toBe('Conclua o login.');
+    }
+
+    state = transitionChannelPanelState(state, { type: 'USER_CONFIRMED_LOGIN' });
+    state = transitionChannelPanelState(state, {
+      type: 'COOKIES_CAPTURED',
+      cookies: [{ name: 'c_user', value: '10000123', domain: '.facebook.com' }],
+    });
+    state = transitionChannelPanelState(state, {
+      type: 'IMPORT_VERIFICATION_FAILED',
+      error: 'Checkpoint detectado.',
+    });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('verification_failed');
+      expect(state.pendingCookies).toBeNull();
+    }
+
+    state = transitionChannelPanelState(state, { type: 'RETRY_LOGIN_IN_MODAL' });
+    if (state.phase === 'collecting') {
+      expect(state.subPhase).toBe('awaiting_user_login');
+    }
+
+    state = transitionChannelPanelState(state, { type: 'MODAL_DISMISSED' });
+    expect(state.phase).toBe('idle');
+  });
+});
+
+describe('DiagnosticProbeState (src/domain/probeMachine.ts)', () => {
+  it('ignora START duplicado, descarta RESOLVED obsoleto e suporta RESET', () => {
+    let state = createInitialProbeState<{ success: boolean }>();
+    state = transitionProbeState(state, { type: 'START' });
+    expect(state.phase).toBe('running');
+    expect(state.requestSeq).toBe(1);
+
+    // Duplo clique ignorado
+    const dup = transitionProbeState(state, { type: 'START' });
+    expect(dup.requestSeq).toBe(1);
+
+    // Resposta obsoleta ignorada
+    const stale = transitionProbeState(state, {
+      type: 'RESOLVED',
+      requestSeq: 0,
+      ok: true,
+      result: { success: true },
+    });
+    expect(stale.phase).toBe('running');
+
+    state = transitionProbeState(state, {
+      type: 'RESOLVED',
+      requestSeq: 1,
+      ok: false,
+      result: { success: false },
+    });
+    expect(state.phase).toBe('failed');
+
+    state = transitionProbeState(state, { type: 'RESET' });
+    expect(state.phase).toBe('idle');
   });
 });
 

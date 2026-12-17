@@ -1,30 +1,28 @@
 import {
-  cancelWorkerChannelSession,
-  requestWorkerChannelSession,
-  type DynamicSessionStartResult,
+  fetchWorkerSessionsStatus,
+  importWorkerChannelCookies,
+  verifyWorkerChannelSession,
+  type CookieImportOutcome,
   type WorkerAuthProvider,
+  type WorkerVerifyResponse,
 } from '@/data/rpaWorkerClient';
+import {
+  reconcilePersistedChannelStatus,
+  type ChannelWorkerSummary,
+} from '@/domain/channelSessionMachine';
 import {
   createDefaultChannelSessions,
   type CanalSessaoInfo,
   type CanalVenda,
-  type StatusSessaoCanal,
+  type SimpleCookie,
 } from '@/domain/rpaChannels';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
-export type { DynamicSessionStartResult };
-
-export interface WorkerStatusInfo {
-  online: boolean;
-  hostname?: string;
-  tailscaleUrl?: string | null;
-  lastSeenAt?: string;
-  activeChannels?: CanalVenda[];
-}
+export type { CookieImportOutcome, WorkerVerifyResponse };
 
 export interface ChannelsOverview {
   sessions: Record<CanalVenda, CanalSessaoInfo>;
-  worker: WorkerStatusInfo;
+  worker: ChannelWorkerSummary;
   diagnosticError: string | null;
 }
 
@@ -47,12 +45,12 @@ const supabaseWorkerAuth: WorkerAuthProvider = {
   },
 };
 
-export async function fetchChannelsAndWorkerStatus(): Promise<ChannelsOverview> {
-  const defaultSessions = createDefaultChannelSessions();
+export async function fetchChannelsAndWorkerStatus(signal?: AbortSignal): Promise<ChannelsOverview> {
+  const sessions = createDefaultChannelSessions();
 
   if (!isSupabaseConfigured) {
     return {
-      sessions: defaultSessions,
+      sessions,
       worker: { online: false },
       diagnosticError: 'Supabase não configurado neste dispositivo.',
     };
@@ -74,12 +72,14 @@ export async function fetchChannelsAndWorkerStatus(): Promise<ChannelsOverview> 
     } else if (Array.isArray(sessRes.data)) {
       for (const row of sessRes.data) {
         const canal = row.canal as CanalVenda;
-        if (canal in defaultSessions) {
-          defaultSessions[canal] = {
+        if (canal in sessions) {
+          const ultimaValidacao =
+            typeof row.ultima_validacao_at === 'string' ? row.ultima_validacao_at : null;
+          sessions[canal] = {
             canal,
-            status: row.status as StatusSessaoCanal,
-            ultima_validacao_at: row.ultima_validacao_at ?? null,
-            ultimo_erro: row.ultimo_erro ?? null,
+            status: reconcilePersistedChannelStatus(row.status, ultimaValidacao),
+            ultima_validacao_at: ultimaValidacao,
+            ultimo_erro: typeof row.ultimo_erro === 'string' ? row.ultimo_erro : null,
           };
         }
       }
@@ -101,14 +101,50 @@ export async function fetchChannelsAndWorkerStatus(): Promise<ChannelsOverview> 
         ) as CanalVenda[])
       : undefined;
 
+    const tailscaleUrl = latestWorker?.tailscale_url ?? process.env.EXPO_PUBLIC_RPA_WORKER_URL ?? null;
+
+    let browserPhase: string | undefined;
+    let activeCanal: CanalVenda | null | undefined;
+
+    // Consulta passiva opcional ao worker (timeout curto 4s) para conferir perfis locais sem travar UI
+    if (isOnline && tailscaleUrl && tailscaleUrl.startsWith('https://')) {
+      try {
+        const workerStatus = await fetchWorkerSessionsStatus({
+          workerBaseUrl: tailscaleUrl,
+          auth: supabaseWorkerAuth,
+          signal,
+        });
+        browserPhase = workerStatus.browser_phase;
+        activeCanal = workerStatus.active_canal;
+
+        for (const canal of Object.keys(sessions) as CanalVenda[]) {
+          const remote = workerStatus.channels?.[canal];
+          if (remote) {
+            const ultimaValidacao = remote.ultima_validacao_at ?? sessions[canal].ultima_validacao_at;
+            sessions[canal] = {
+              canal,
+              status: reconcilePersistedChannelStatus(remote.status, ultimaValidacao),
+              ultima_validacao_at: ultimaValidacao,
+              ultimo_erro: remote.ultimo_erro ?? sessions[canal].ultimo_erro,
+              has_local_profile: remote.has_local_profile,
+            };
+          }
+        }
+      } catch {
+        // Degradação silenciosa quando Tailscale estiver desligado no celular: mantém dados do Supabase
+      }
+    }
+
     return {
-      sessions: defaultSessions,
+      sessions,
       worker: {
         online: isOnline,
         hostname: latestWorker?.hostname,
-        tailscaleUrl: latestWorker?.tailscale_url ?? process.env.EXPO_PUBLIC_RPA_WORKER_URL ?? null,
+        tailscaleUrl,
         lastSeenAt: latestWorker?.last_seen_at,
         activeChannels: rawActive,
+        browserPhase,
+        activeCanal,
       },
       diagnosticError: errors.length > 0 ? errors.join(' | ') : null,
     };
@@ -116,35 +152,41 @@ export async function fetchChannelsAndWorkerStatus(): Promise<ChannelsOverview> 
     const msg =
       err instanceof Error ? err.message : 'Não foi possível consultar o status dos canais.';
     return {
-      sessions: defaultSessions,
+      sessions,
       worker: { online: false },
       diagnosticError: msg,
     };
   }
 }
 
-export async function requestDynamicChannelSession(
+export async function importDynamicChannelCookies(
   canal: CanalVenda,
+  cookies: readonly SimpleCookie[],
   workerBaseUrl: string,
-  fetchFn?: typeof fetch
-): Promise<DynamicSessionStartResult> {
-  return requestWorkerChannelSession({
+  fetchFn?: typeof fetch,
+  signal?: AbortSignal
+): Promise<CookieImportOutcome> {
+  return importWorkerChannelCookies({
     canal,
+    cookies,
     workerBaseUrl,
     auth: supabaseWorkerAuth,
     fetchFn,
+    signal,
   });
 }
 
-export async function cancelDynamicChannelSession(
+export async function verifyDynamicChannelSession(
   canal: CanalVenda,
   workerBaseUrl: string,
-  fetchFn?: typeof fetch
-): Promise<{ ok: boolean; alreadyAuthenticated?: boolean }> {
-  return cancelWorkerChannelSession({
+  fetchFn?: typeof fetch,
+  signal?: AbortSignal
+): Promise<WorkerVerifyResponse> {
+  return verifyWorkerChannelSession({
     canal,
     workerBaseUrl,
     auth: supabaseWorkerAuth,
     fetchFn,
+    signal,
   });
 }

@@ -1,26 +1,33 @@
 import { RefreshIcon, ShoppingBag01Icon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
 import { useFocusEffect } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { InAppChannelLoginModal } from '@/components/InAppChannelLoginModal';
 import { Badge, ErrorBanner, Surface } from '@/components/ui/primitives';
 import { MIN_TOUCH_TARGET, Radii, useAppTheme } from '@/constants/theme';
 import {
-  cancelDynamicChannelSession,
   fetchChannelsAndWorkerStatus,
-  requestDynamicChannelSession,
-  type WorkerStatusInfo,
+  importDynamicChannelCookies,
+  verifyDynamicChannelSession,
 } from '@/data/rpaChannels';
 import {
-  createDefaultChannelSessions,
+  INITIAL_CHANNEL_PANEL_STATE,
+  transitionChannelPanelState,
+} from '@/domain/channelSessionMachine';
+import { isAuthenticatedChannelSession } from '@/domain/channelSpecs';
+import {
   getChannelStatusBadge,
   RPA_CHANNELS,
-  type CanalSessaoInfo,
   type CanalVenda,
 } from '@/domain/rpaChannels';
 import { haptic } from '@/lib/haptics';
+import {
+  clearChannelCookies,
+  getChannelCookies,
+  isNativeCookieBridgeAvailable,
+} from '../../modules/cookie-bridge/src';
 
 function formatLastValidated(iso: string | null): string | null {
   if (!iso) return null;
@@ -36,123 +43,277 @@ function formatLastValidated(iso: string | null): string | null {
 
 export function RpaChannelsCard() {
   const { palette } = useAppTheme();
+  const [state, dispatch] = useReducer(transitionChannelPanelState, INITIAL_CHANNEL_PANEL_STATE);
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
-  const [workerStatus, setWorkerStatus] = useState<WorkerStatusInfo>({ online: false });
-  const [channelSessions, setChannelSessions] = useState<Record<CanalVenda, CanalSessaoInfo>>(
-    createDefaultChannelSessions
-  );
-  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [connectingChannel, setConnectingChannel] = useState<CanalVenda | null>(null);
-  const [cancellingChannel, setCancellingChannel] = useState<CanalVenda | null>(null);
-  const connectSeqRef = useRef(0);
+  const statusAbortRef = useRef<AbortController | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
 
-  const refreshStatus = useCallback(async () => {
-    setRefreshing(true);
+  const runPassiveStatusCheck = useCallback(async (requestSeq: number) => {
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+
     try {
-      const res = await fetchChannelsAndWorkerStatus();
-      setWorkerStatus(res.worker);
-      setChannelSessions(res.sessions);
-      setDiagnosticError(res.diagnosticError);
-    } finally {
-      setRefreshing(false);
+      const res = await fetchChannelsAndWorkerStatus(controller.signal);
+      if (controller.signal.aborted) return;
+      dispatch({
+        type: 'STATUS_LOADED',
+        requestSeq,
+        worker: res.worker,
+        sessions: res.sessions,
+        diagnosticError: res.diagnosticError,
+      });
+    } catch (err: unknown) {
+      if (controller.signal.aborted) return;
+      dispatch({
+        type: 'STATUS_LOAD_FAILED',
+        requestSeq,
+        error:
+          err instanceof Error ? err.message : 'Não foi possível consultar o status dos canais.',
+      });
     }
   }, []);
 
-  // Atualiza sempre que a aba volta ao foco
+  const triggerRefresh = useCallback(() => {
+    const cur = stateRef.current;
+    if (cur.phase === 'collecting' || cur.phase === 'verifying_channel') {
+      return;
+    }
+    const nextSeq = cur.requestSeq + 1;
+    dispatch({ type: 'REFRESH_REQUESTED' });
+    void runPassiveStatusCheck(nextSeq);
+  }, [runPassiveStatusCheck]);
+
+  // Verifica passivamente ao focar a aba de Configurações (nunca inicia coleta sozinha)
   useFocusEffect(
     useCallback(() => {
-      void refreshStatus();
-    }, [refreshStatus])
+      triggerRefresh();
+      return () => {
+        statusAbortRef.current?.abort();
+      };
+    }, [triggerRefresh])
   );
 
-  // Atualiza automaticamente ao retornar do navegador externo após concluir login
+  // Atualiza apenas quando em idle/error (nunca interrompe login/2FA em curso)
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        void refreshStatus();
+      if (nextState !== 'active') return;
+      const cur = stateRef.current;
+      if (cur.phase === 'collecting' || cur.phase === 'verifying_channel') {
+        return;
       }
+      const nextSeq = cur.requestSeq + 1;
+      dispatch({ type: 'APP_FOREGROUND' });
+      void runPassiveStatusCheck(nextSeq);
     });
     return () => sub.remove();
-  }, [refreshStatus]);
+  }, [runPassiveStatusCheck]);
 
-  const handleConnectChannel = async (canal: CanalVenda) => {
-    if (connectingChannel !== null || cancellingChannel !== null) return;
-    const reqSeq = ++connectSeqRef.current;
-    setActionError(null);
+  // Preparação do modal: checa suporte nativo e limpa cookies antigos do canal antes de abrir
+  useEffect(() => {
+    if (state.phase !== 'collecting' || state.subPhase !== 'clearing_jar') {
+      return;
+    }
+    const canal = state.canal;
+    let cancelled = false;
 
-    if (!workerStatus.online || !workerStatus.tailscaleUrl) {
-      haptic.warning();
-      setActionError(
-        'Publicador offline. Inicie o serviço no computador (bun run dev:all) para conectar.'
-      );
+    void (async () => {
+      if (!isNativeCookieBridgeAvailable()) {
+        if (!cancelled) {
+          haptic.warning();
+          dispatch({
+            type: 'COLLECTION_BLOCKED',
+            error:
+              'A coleta nativa de cookies no celular requer um Development Build (npx expo run:android ou eas build --profile development) em vez do Expo Go.',
+          });
+        }
+        return;
+      }
+      await clearChannelCookies(canal);
+      if (!cancelled) {
+        dispatch({ type: 'MODAL_READY' });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [state]);
+
+  // Envio de cookies para o worker via Tailscale quando `subPhase === 'syncing_to_worker'`
+  useEffect(() => {
+    if (
+      state.phase !== 'collecting' ||
+      state.subPhase !== 'syncing_to_worker' ||
+      !state.pendingCookies
+    ) {
       return;
     }
 
-    if (workerStatus.activeChannels && !workerStatus.activeChannels.includes(canal)) {
-      haptic.warning();
-      setActionError('Este canal está desativado nas configurações do publicador.');
+    const canal = state.canal;
+    const cookies = state.pendingCookies;
+    const tailscaleUrl = state.worker.tailscaleUrl;
+    if (!tailscaleUrl) {
+      dispatch({
+        type: 'IMPORT_NETWORK_ERROR',
+        error: 'Endereço Tailscale do publicador indisponível.',
+      });
       return;
     }
 
-    setConnectingChannel(canal);
-    try {
-      const result = await requestDynamicChannelSession(canal, workerStatus.tailscaleUrl);
-      haptic.success();
-      if (!result.alreadyAuthenticated) {
-        await WebBrowser.openBrowserAsync(result.sessionUrl, {
-          showTitle: true,
-          toolbarColor: palette.surface,
-          controlsColor: palette.text,
-          dismissButtonStyle: 'close',
-          presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
+    importAbortRef.current?.abort();
+    const controller = new AbortController();
+    importAbortRef.current = controller;
+
+    void (async () => {
+      try {
+        const outcome = await importDynamicChannelCookies(
+          canal,
+          cookies,
+          tailscaleUrl,
+          undefined,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+
+        if (outcome.status === 'connected') {
+          haptic.success();
+          await clearChannelCookies(canal);
+          const nextSeq = stateRef.current.requestSeq + 1;
+          dispatch({ type: 'IMPORT_SUCCEEDED', validatedAt: new Date().toISOString() });
+          void runPassiveStatusCheck(nextSeq);
+          return;
+        }
+
+        haptic.warning();
+        dispatch({
+          type: 'IMPORT_VERIFICATION_FAILED',
+          error: outcome.error,
+        });
+      } catch (err: unknown) {
+        if (controller.signal.aborted) return;
+        haptic.error();
+        dispatch({
+          type: 'IMPORT_NETWORK_ERROR',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao enviar cookies para o publicador via Tailscale.',
         });
       }
-    } catch (err: unknown) {
-      haptic.error();
-      if (reqSeq === connectSeqRef.current) {
-        setActionError(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível conectar. Verifique se o computador e o celular estão no Tailscale.'
-        );
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [state, runPassiveStatusCheck]);
+
+  const extractAndValidateCookies = useCallback(
+    async (canal: CanalVenda, url: string, manualTrigger: boolean) => {
+      try {
+        const cookies = await getChannelCookies(canal);
+        if (isAuthenticatedChannelSession(canal, url, cookies)) {
+          dispatch({ type: 'COOKIES_CAPTURED', cookies });
+          return;
+        }
+        dispatch({
+          type: 'COOKIES_NOT_READY',
+          notice: manualTrigger
+            ? 'Login ainda não detectado para este canal. Conclua a entrada e tente confirmar novamente.'
+            : undefined,
+        });
+      } catch {
+        dispatch({
+          type: 'COOKIES_NOT_READY',
+          notice: manualTrigger ? 'Não foi possível ler os cookies agora. Tente novamente.' : undefined,
+        });
       }
-    } finally {
-      setConnectingChannel(null);
-      void refreshStatus();
-    }
-  };
+    },
+    []
+  );
 
-  const handleCancelChannel = async (canal: CanalVenda) => {
-    if (connectingChannel !== null || cancellingChannel !== null) return;
-    const reqSeq = ++connectSeqRef.current;
-    setActionError(null);
+  const handleCandidateAuthUrl = useCallback(
+    (url: string) => {
+      const cur = stateRef.current;
+      if (cur.phase !== 'collecting' || cur.subPhase !== 'awaiting_user_login') return;
+      dispatch({ type: 'AUTH_CANDIDATE_DETECTED' });
+      void extractAndValidateCookies(cur.canal, url, false);
+    },
+    [extractAndValidateCookies]
+  );
 
-    if (!workerStatus.online || !workerStatus.tailscaleUrl) {
+  const handleConfirmLogin = useCallback(
+    (url: string) => {
+      const cur = stateRef.current;
+      if (cur.phase !== 'collecting' || cur.subPhase !== 'awaiting_user_login') return;
+      dispatch({ type: 'USER_CONFIRMED_LOGIN' });
+      void extractAndValidateCookies(cur.canal, url, true);
+    },
+    [extractAndValidateCookies]
+  );
+
+  const handleChannelPress = async (canal: CanalVenda, mode: 'connect' | 'verify') => {
+    const cur = stateRef.current;
+    if (cur.phase !== 'idle' && cur.phase !== 'error') return;
+
+    if (!cur.worker.online || !cur.worker.tailscaleUrl) {
       haptic.warning();
-      setActionError('Publicador offline para cancelar a sessão.');
+      dispatch({
+        type: 'COLLECTION_BLOCKED',
+        error: 'Publicador offline. Inicie o serviço no computador (bun run dev:all) para conectar.',
+      });
       return;
     }
 
-    setCancellingChannel(canal);
-    try {
-      await cancelDynamicChannelSession(canal, workerStatus.tailscaleUrl);
-      haptic.light();
-    } catch (err: unknown) {
-      haptic.error();
-      if (reqSeq === connectSeqRef.current) {
-        setActionError(
-          err instanceof Error ? err.message : 'Não foi possível cancelar a sessão em andamento.'
-        );
+    if (cur.worker.activeChannels && !cur.worker.activeChannels.includes(canal)) {
+      haptic.warning();
+      dispatch({
+        type: 'COLLECTION_BLOCKED',
+        error: 'Este canal está desativado nas configurações do publicador.',
+      });
+      return;
+    }
+
+    haptic.light();
+    dispatch({ type: 'USER_TAPPED_CHANNEL', canal, mode });
+
+    if (mode === 'verify') {
+      try {
+        const res = await verifyDynamicChannelSession(canal, cur.worker.tailscaleUrl);
+        if (res.authenticated) {
+          haptic.success();
+        } else {
+          haptic.warning();
+        }
+        dispatch({
+          type: 'VERIFY_COMPLETED',
+          canal,
+          status: res.status,
+          error: res.authenticated
+            ? null
+            : res.status === 'expirado'
+              ? 'Sessão expirada no canal. Toque para conectar novamente.'
+              : 'Nenhum perfil conectado encontrado no computador.',
+        });
+      } catch (err: unknown) {
+        haptic.error();
+        dispatch({
+          type: 'VERIFY_COMPLETED',
+          canal,
+          status: cur.sessions[canal].status,
+          error: err instanceof Error ? err.message : 'Falha ao revalidar sessão no computador.',
+        });
       }
-    } finally {
-      setCancellingChannel(null);
-      void refreshStatus();
     }
   };
 
-  const visibleError = actionError || diagnosticError;
+  const isRefreshing = state.phase === 'checking_status';
+  const isBusy = state.phase === 'collecting' || state.phase === 'verifying_channel';
+  const visibleError = state.actionError || state.diagnosticError;
 
   return (
     <Surface variant="card" style={styles.card}>
@@ -168,16 +329,15 @@ export function RpaChannelsCard() {
         </View>
         <View style={styles.headerRight}>
           <Badge
-            label={workerStatus.online ? 'Online' : 'Offline'}
-            tone={workerStatus.online ? 'success' : 'neutral'}
+            label={state.worker.online ? 'Online' : 'Offline'}
+            tone={state.worker.online ? 'success' : 'neutral'}
           />
           <Pressable
             onPress={() => {
               haptic.light();
-              setActionError(null);
-              void refreshStatus();
+              triggerRefresh();
             }}
-            disabled={refreshing}
+            disabled={isRefreshing || isBusy}
             accessibilityRole="button"
             accessibilityLabel="Atualizar status dos canais"
             style={[
@@ -187,14 +347,14 @@ export function RpaChannelsCard() {
             <HugeiconsIcon
               icon={RefreshIcon}
               size={18}
-              color={refreshing ? palette.textMuted : palette.text}
+              color={isRefreshing ? palette.textMuted : palette.text}
               strokeWidth={2.1}
             />
           </Pressable>
         </View>
       </View>
 
-      {!workerStatus.online ? (
+      {!state.worker.online ? (
         <Text style={[styles.sub, { color: palette.textMuted }]}>
           Inicie o publicador no computador para conectar suas contas.
         </Text>
@@ -204,16 +364,17 @@ export function RpaChannelsCard() {
 
       <View style={styles.channelList}>
         {RPA_CHANNELS.map((canal) => {
-          const sessionInfo = channelSessions[canal.id];
-          const st = sessionInfo?.status ?? 'desconectado';
-          const badge = getChannelStatusBadge(st);
-          const validatedLabel = formatLastValidated(sessionInfo?.ultima_validacao_at ?? null);
+          const sessionInfo = state.sessions[canal.id];
+          const badge = getChannelStatusBadge(sessionInfo.status);
+          const validatedLabel = formatLastValidated(sessionInfo.ultima_validacao_at);
           const isChannelDisabledOnWorker =
-            workerStatus.online &&
-            Array.isArray(workerStatus.activeChannels) &&
-            !workerStatus.activeChannels.includes(canal.id);
-          const isAnyBusy = connectingChannel !== null || cancellingChannel !== null;
-          const isAwaitingLogin = st === 'aguardando_login';
+            state.worker.online &&
+            Array.isArray(state.worker.activeChannels) &&
+            !state.worker.activeChannels.includes(canal.id);
+
+          const isThisVerifying =
+            state.phase === 'verifying_channel' && state.canal === canal.id;
+          const isThisCollecting = state.phase === 'collecting' && state.canal === canal.id;
 
           return (
             <View
@@ -222,33 +383,35 @@ export function RpaChannelsCard() {
                 styles.channelRowWrap,
                 {
                   backgroundColor: palette.surfaceSubtle,
-                  borderColor: sessionInfo?.ultimo_erro ? palette.dangerText : palette.border,
-                  opacity: isAnyBusy && connectingChannel !== canal.id && cancellingChannel !== canal.id ? 0.6 : 1,
+                  borderColor: sessionInfo.ultimo_erro ? palette.dangerText : palette.border,
+                  opacity: isBusy && !isThisVerifying && !isThisCollecting ? 0.6 : 1,
                 },
               ]}>
               <Pressable
-                onPress={() => void handleConnectChannel(canal.id)}
-                disabled={isAnyBusy}
+                onPress={() => void handleChannelPress(canal.id, 'connect')}
+                disabled={isBusy}
                 accessibilityRole="button"
-                accessibilityLabel={isAwaitingLogin ? `Reabrir ${canal.nome}` : `Conectar ${canal.nome}`}
+                accessibilityLabel={
+                  sessionInfo.status === 'conectado'
+                    ? `Reconectar ${canal.nome}`
+                    : `Conectar ${canal.nome}`
+                }
                 style={styles.channelMainPress}>
                 <View style={styles.flexOne}>
                   <Text style={[styles.channelName, { color: palette.text }]}>{canal.nome}</Text>
                   <Text style={[styles.sub, { color: palette.textMuted }]}>
                     {isChannelDisabledOnWorker
                       ? 'Desativado no publicador'
-                      : isAwaitingLogin
-                        ? 'Toque para reabrir'
-                        : st === 'conectado'
-                          ? 'Toque para revalidar'
-                          : 'Toque para conectar'}
+                      : sessionInfo.status === 'conectado'
+                        ? 'Toque para trocar conta ou reconectar'
+                        : 'Toque para conectar no celular'}
                   </Text>
                   {validatedLabel ? (
                     <Text style={[styles.metaText, { color: palette.textMuted }]}>
                       Validado em {validatedLabel}
                     </Text>
                   ) : null}
-                  {sessionInfo?.ultimo_erro ? (
+                  {sessionInfo.ultimo_erro ? (
                     <Text style={[styles.metaText, { color: palette.dangerText }]}>
                       {sessionInfo.ultimo_erro}
                     </Text>
@@ -256,36 +419,58 @@ export function RpaChannelsCard() {
                 </View>
                 <Badge
                   label={
-                    connectingChannel === canal.id
-                      ? 'Abrindo…'
-                      : cancellingChannel === canal.id
-                        ? 'Cancelando…'
+                    isThisCollecting
+                      ? 'Conectando…'
+                      : isThisVerifying
+                        ? 'Verificando…'
                         : badge.label
                   }
                   tone={badge.tone}
                 />
               </Pressable>
 
-              {isAwaitingLogin && workerStatus.online ? (
+              {sessionInfo.status === 'conectado' && state.worker.online ? (
                 <Pressable
-                  onPress={() => void handleCancelChannel(canal.id)}
-                  disabled={isAnyBusy}
+                  onPress={() => void handleChannelPress(canal.id, 'verify')}
+                  disabled={isBusy}
                   accessibilityRole="button"
-                  accessibilityLabel={`Cancelar conexão ${canal.nome}`}
+                  accessibilityLabel={`Verificar sessão ${canal.nome}`}
                   style={[
-                    styles.cancelBtn,
+                    styles.verifyBtn,
                     {
-                      backgroundColor: palette.dangerBg,
-                      borderColor: palette.dangerText,
+                      backgroundColor: palette.surface,
+                      borderColor: palette.border,
                     },
                   ]}>
-                  <Text style={[styles.cancelBtnText, { color: palette.dangerText }]}>Cancelar</Text>
+                  <Text style={[styles.verifyBtnText, { color: palette.text }]}>Verificar</Text>
                 </Pressable>
               ) : null}
             </View>
           );
         })}
       </View>
+
+      <InAppChannelLoginModal
+        visible={state.phase === 'collecting'}
+        canal={state.phase === 'collecting' ? state.canal : null}
+        subPhase={state.phase === 'collecting' ? state.subPhase : 'awaiting_user_login'}
+        modalNotice={state.phase === 'collecting' ? state.modalNotice : null}
+        onDismiss={() => {
+          importAbortRef.current?.abort();
+          dispatch({ type: 'MODAL_DISMISSED' });
+        }}
+        onCandidateAuthUrl={handleCandidateAuthUrl}
+        onConfirmLogin={handleConfirmLogin}
+        onOAuthBlocked={() =>
+          dispatch({
+            type: 'OAUTH_BLOCKED_DETECTED',
+            notice:
+              'Login com Google/Apple não é permitido nesta janela. Entre usando seu e-mail, senha ou código de verificação.',
+          })
+        }
+        onRetrySync={() => dispatch({ type: 'RETRY_IMPORT_TAPPED' })}
+        onRetryLogin={() => dispatch({ type: 'RETRY_LOGIN_IN_MODAL' })}
+      />
     </Surface>
   );
 }
@@ -336,17 +521,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
     includeFontPadding: false,
   },
-  errorBox: {
-    borderRadius: Radii.md,
-    borderWidth: 1,
-    padding: 10,
-  },
-  errorText: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600',
-    includeFontPadding: false,
-  },
   channelList: {
     gap: 8,
   },
@@ -368,7 +542,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  cancelBtn: {
+  verifyBtn: {
     minHeight: MIN_TOUCH_TARGET,
     paddingHorizontal: 12,
     borderRadius: Radii.md,
@@ -376,7 +550,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cancelBtnText: {
+  verifyBtnText: {
     fontSize: 12,
     fontWeight: '700',
     includeFontPadding: false,

@@ -4,7 +4,7 @@ import { executeExplicitLogoutPurge } from '@/data/localPurge';
 import { createInMemoryLocalDb } from './helpers/bunSqliteDriver';
 
 describe('executeExplicitLogoutPurge', () => {
-  it('executa as 5 etapas em ordem estrita (abort -> image cache -> media files -> SQLite -> stores)', async () => {
+  it('executa as 6 etapas em ordem estrita (abort -> image cache -> webview cookies -> media files -> SQLite -> stores)', async () => {
     const { db, raw } = createInMemoryLocalDb();
     await db.init();
 
@@ -33,6 +33,9 @@ describe('executeExplicitLogoutPurge', () => {
       clearImageCaches: async () => {
         callOrder.push('clearImageCaches');
       },
+      clearWebViewCookies: async () => {
+        callOrder.push('clearWebViewCookies');
+      },
       purgeMediaFiles: () => {
         callOrder.push('purgeMediaFiles');
       },
@@ -48,6 +51,7 @@ describe('executeExplicitLogoutPurge', () => {
     expect(callOrder).toEqual([
       'abortSyncs',
       'clearImageCaches',
+      'clearWebViewCookies',
       'purgeMediaFiles',
       'purgeDatabase',
       'resetStores',
@@ -57,7 +61,7 @@ describe('executeExplicitLogoutPurge', () => {
     raw.close();
   });
 
-  it('continua limpando SQLite e stores mesmo se limpeza de cache de imagem lançar erro', async () => {
+  it('continua limpando SQLite e stores mesmo se limpeza de cache ou WebView cookies lançar erro', async () => {
     const { db, raw } = createInMemoryLocalDb();
     let storesReset = false;
 
@@ -65,6 +69,9 @@ describe('executeExplicitLogoutPurge', () => {
       abortSyncs: () => {},
       clearImageCaches: async () => {
         throw new Error('Activity unavailable');
+      },
+      clearWebViewCookies: async () => {
+        throw new Error('CookieBridge unavailable');
       },
       purgeMediaFiles: () => {},
       purgeDatabase: async () => {

@@ -5,7 +5,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react-native';
-import React, { useState } from 'react';
+import React, { useReducer, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -30,6 +30,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { useProductStore } from '@/store/useProductStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useThemeStore, type ThemeMode } from '@/store/useThemeStore';
+import { createInitialProbeState, transitionProbeState } from '@/domain/probeMachine';
 import type { AiVoiceTone, NetworkPolicy } from '@/types/product';
 
 const THEME_OPTIONS: { label: string; value: ThemeMode }[] = [
@@ -65,10 +66,16 @@ export default function ConfiguracaoScreen() {
   const network = useProductStore((s) => s.networkSnapshot);
   const syncNow = useProductStore((s) => s.syncNow);
 
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<TesteConexaoResult | null>(null);
-  const [testingAi, setTestingAi] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<TesteConexaoResult | null>(null);
+  const [cloudProbe, dispatchCloudProbe] = useReducer(
+    transitionProbeState<TesteConexaoResult>,
+    undefined,
+    createInitialProbeState
+  );
+  const [aiProbe, dispatchAiProbe] = useReducer(
+    transitionProbeState<TesteConexaoResult>,
+    undefined,
+    createInitialProbeState
+  );
   const [isQueueOpen, setIsQueueOpen] = useState(false);
 
   const handleLogout = async () => {
@@ -98,11 +105,16 @@ export default function ConfiguracaoScreen() {
   };
 
   const handleTest = async () => {
-    setTesting(true);
-    setTestResult(null);
+    if (cloudProbe.phase === 'running') return;
+    const reqSeq = cloudProbe.requestSeq + 1;
+    dispatchCloudProbe({ type: 'START' });
     const result = await testarConexaoApi();
-    setTestResult(result);
-    setTesting(false);
+    dispatchCloudProbe({
+      type: 'RESOLVED',
+      requestSeq: reqSeq,
+      ok: result.success,
+      result,
+    });
     if (result.success) {
       haptic.success();
     } else {
@@ -111,17 +123,29 @@ export default function ConfiguracaoScreen() {
   };
 
   const handleTestAi = async () => {
-    setTestingAi(true);
-    setAiTestResult(null);
+    if (aiProbe.phase === 'running') return;
+    const reqSeq = aiProbe.requestSeq + 1;
+    dispatchAiProbe({ type: 'START' });
     const result = await verificarChaveGemini();
-    setAiTestResult(result);
-    setTestingAi(false);
+    dispatchAiProbe({
+      type: 'RESOLVED',
+      requestSeq: reqSeq,
+      ok: result.success,
+      result,
+    });
     if (result.success) {
       haptic.success();
     } else {
       haptic.error();
     }
   };
+
+  const testing = cloudProbe.phase === 'running';
+  const testResult =
+    cloudProbe.phase === 'succeeded' || cloudProbe.phase === 'failed' ? cloudProbe.result : null;
+  const testingAi = aiProbe.phase === 'running';
+  const aiTestResult =
+    aiProbe.phase === 'succeeded' || aiProbe.phase === 'failed' ? aiProbe.result : null;
 
   const displayHost = supabaseUrl
     ? supabaseUrl.replace(/^https?:\/\//, '')
