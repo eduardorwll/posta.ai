@@ -4,11 +4,14 @@ services:
     container_name: posta-ai-rpa-worker
     restart: unless-stopped
     init: true
-    # Expõe SOMENTE a porta 3333 em loopback local; /vnc/* é proxied e autenticado por ticket+cookie HttpOnly
+    # Expõe SOMENTE a porta 3333 em loopback local (publicada privadamente via Tailscale Serve HTTPS)
     ports:
       - "127.0.0.1:3333:3333"
     env_file:
       - .env
+    environment:
+      - WORKER_UID
+      - WORKER_GID
     volumes:
       - ./profiles:/data/profiles
     shm_size: "1gb"

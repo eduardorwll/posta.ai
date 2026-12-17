@@ -1,7 +1,6 @@
 import { hostname } from 'node:os';
 
-import { getEnabledChannels } from './channelDetectors.ts';
-import type { SupportedRpaChannel } from './sessionTokens.ts';
+import { getEnabledChannels, type SupportedRpaChannel } from './channelDetectors.ts';
 
 export interface WorkerConfig {
   supabaseUrl: string;
@@ -10,7 +9,6 @@ export interface WorkerConfig {
   tailscalePublicUrl: string;
   profilesDir: string;
   workerPort: number;
-  novncPort: number;
   workerId: string;
   enableOlx: boolean;
   enableJobPolling: boolean;
@@ -57,7 +55,6 @@ export function loadWorkerConfig(
     tailscalePublicUrl: normalizeTailscaleServeUrl(env.TAILSCALE_SERVE_URL ?? ''),
     profilesDir: env.PROFILES_DIR ?? '/data/profiles',
     workerPort: Number(env.WORKER_PORT ?? 3333),
-    novncPort: Number(env.NOVNC_PORT ?? 6080),
     workerId: env.WORKER_ID ?? `worker-${hostname()}`,
     enableOlx,
     enableJobPolling,

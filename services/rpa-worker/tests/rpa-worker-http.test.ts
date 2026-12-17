@@ -1,67 +1,90 @@
 import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import type { SupportedRpaChannel } from '../src/channelDetectors.ts';
 import { loadWorkerConfig, normalizeTailscaleServeUrl } from '../src/config.ts';
 import { createWorkerServer } from '../src/httpServer.ts';
 import {
-  INITIAL_BROWSER_SESSION_STATE,
-  type BrowserSessionState,
-} from '../src/sessionMachine.ts';
-import { EphemeralSessionStore, type SupportedRpaChannel } from '../src/sessionTokens.ts';
-import { parseCookies } from '../src/vncProxy.ts';
+  InteractiveBrowserManager,
+  sanitizeErrorForLog,
+  type BrowserContextLike,
+  type BrowserSessionPersistence,
+  type DurableChannelStatus,
+  type PersistedChannelStatusInfo,
+} from '../src/interactiveBrowserManager.ts';
 
-function startTestServer(options: {
+async function startTestServer(options: {
   ownerUserId?: string;
   authUserId?: string | null;
-  launchOutcome?: 'already_authenticated' | 'awaiting_login';
-  initialPhase?: BrowserSessionState;
+  profilesDir?: string;
+  launchPersistentContext?: (
+    profileDir: string,
+    opts: Record<string, unknown>
+  ) => Promise<BrowserContextLike>;
+  persistedOverrides?: Partial<Record<SupportedRpaChannel, PersistedChannelStatusInfo>>;
 } = {}) {
   const ownerUserId = options.ownerUserId ?? 'owner-1';
-  const sessionStore = new EphemeralSessionStore();
-  let state: BrowserSessionState = options.initialPhase ?? INITIAL_BROWSER_SESSION_STATE;
-  let cancelCalledWith: string | null = null;
+  const tempRoot = options.profilesDir ?? (await mkdtemp(join(tmpdir(), 'posta-worker-test-')));
 
-  const browserManager = {
-    getState: () => state,
-    isShuttingDown: () => false,
-    isRecentlyAuthenticated: () => false,
-    recheckActiveSession: async () => false,
-    launchSession: async (userId: string, canal: SupportedRpaChannel) => {
-      if (options.launchOutcome === 'already_authenticated') {
-        return 'already_authenticated' as const;
-      }
-      state = {
-        phase: 'awaiting_login',
-        userId,
-        canal,
-        startedAtMs: Date.now(),
-      };
-      return 'awaiting_login' as const;
-    },
-    cancelSession: async (requestedCanal: string) => {
-      cancelCalledWith = requestedCanal;
-      if (state.phase === 'authenticated_flushing') {
-        return { cancelled: false, alreadyAuthenticated: true };
-      }
-      if (state.phase === 'idle') {
-        return { cancelled: false };
-      }
-      state = INITIAL_BROWSER_SESSION_STATE;
-      return { cancelled: true };
-    },
+  const persisted: Record<SupportedRpaChannel, PersistedChannelStatusInfo> = {
+    enjoei: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+    facebook_marketplace: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+    olx: { status: 'desconectado', ultima_validacao_at: null, ultimo_erro: null },
+    ...options.persistedOverrides,
   };
+  const requeued: SupportedRpaChannel[] = [];
+
+  const persistence: BrowserSessionPersistence = {
+    upsertSessionStatus: async ({ canal, status, ultimaValidacaoAt, ultimoErro }) => {
+      persisted[canal] = {
+        status,
+        ultima_validacao_at: ultimaValidacaoAt ?? persisted[canal].ultima_validacao_at,
+        ultimo_erro: ultimoErro,
+      };
+    },
+    requeueReauthJobs: async (_userId, canal) => {
+      requeued.push(canal);
+    },
+    reconcileStaleSessions: async () => 0,
+    listPersistedSessions: async () => ({ ...persisted }),
+  };
+
+  const browserManager = new InteractiveBrowserManager({
+    profilesDir: tempRoot,
+    persistence,
+    flushDelayMs: 0,
+    launchPersistentContext:
+      options.launchPersistentContext ??
+      (async () => ({
+        pages: () => [
+          {
+            goto: async () => {},
+            waitForLoadState: async () => {},
+            url: () => 'https://www.enjoei.com.br/vender',
+          },
+        ],
+        newPage: async () => ({}),
+        cookies: async () => [
+          { name: 'enjoei_token', value: 'tok_live_123456', domain: '.enjoei.com.br' },
+        ],
+        addCookies: async () => {},
+        close: async () => {},
+      })),
+  });
 
   const server = createWorkerServer({
     config: {
       workerId: 'worker-test',
       ownerUserId,
       tailscalePublicUrl: 'https://test-host.tailnet.ts.net',
-      novncPort: 6080,
       activeChannels: ['enjoei', 'facebook_marketplace'],
     },
-    sessionStore,
     browserManager,
+    persistence,
     authenticateBearer: async (req) => {
       if (options.authUserId === null) return null;
       const auth = req.headers.authorization;
@@ -75,23 +98,28 @@ function startTestServer(options: {
   return new Promise<{
     server: Server;
     baseUrl: string;
-    sessionStore: EphemeralSessionStore;
-    getCancelCalledWith: () => string | null;
+    tempRoot: string;
+    persisted: Record<SupportedRpaChannel, PersistedChannelStatusInfo>;
+    requeued: SupportedRpaChannel[];
+    browserManager: InteractiveBrowserManager;
   }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address() as AddressInfo;
       resolve({
         server,
         baseUrl: `http://127.0.0.1:${addr.port}`,
-        sessionStore,
-        getCancelCalledWith: () => cancelCalledWith,
+        tempRoot,
+        persisted,
+        requeued,
+        browserManager,
       });
     });
   });
 }
 
-describe('RPA Worker HTTP Server & Config', () => {
+describe('RPA Worker HTTP Server, Staging Import & Config', () => {
   const servers: Server[] = [];
+  const tempDirs: string[] = [];
 
   afterEach(async () => {
     await Promise.all(
@@ -102,188 +130,355 @@ describe('RPA Worker HTTP Server & Config', () => {
           })
       )
     );
+    await Promise.all(
+      tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {}))
+    );
   });
 
-  it('loadWorkerConfig exige env obrigatória sem process.exit e normaliza URL Tailscale', () => {
-    expect(() => loadWorkerConfig({})).toThrow('SUPABASE_URL');
-    expect(normalizeTailscaleServeUrl('rwll-desktop.taild3cdba.ts.net/')).toBe(
-      'https://rwll-desktop.taild3cdba.ts.net'
+  it('normalizeTailscaleServeUrl exige HTTPS válido e bloqueia loopback/HTTP', () => {
+    expect(normalizeTailscaleServeUrl('my-pc.tailnet.ts.net/')).toBe('https://my-pc.tailnet.ts.net');
+    expect(normalizeTailscaleServeUrl('https://my-pc.tailnet.ts.net///')).toBe(
+      'https://my-pc.tailnet.ts.net'
     );
-    expect(normalizeTailscaleServeUrl('http://localhost:3333')).toBe('');
+    expect(normalizeTailscaleServeUrl('http://my-pc.tailnet.ts.net')).toBe('');
+    expect(normalizeTailscaleServeUrl('https://127.0.0.1:3333')).toBe('');
+    expect(normalizeTailscaleServeUrl('localhost')).toBe('');
+  });
 
+  it('loadWorkerConfig exige credenciais obrigatórias e aplica defaults seguros', () => {
+    expect(() => loadWorkerConfig({})).toThrow(/SUPABASE_URL/);
     const cfg = loadWorkerConfig({
-      SUPABASE_URL: 'https://proj.supabase.co',
+      SUPABASE_URL: 'https://abc.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
-      POSTA_AI_OWNER_USER_ID: 'owner-1',
-      TAILSCALE_SERVE_URL: 'box.tailnet.ts.net',
+      POSTA_AI_OWNER_USER_ID: 'owner-uuid',
+      TAILSCALE_SERVE_URL: 'pc.tailnet.ts.net',
       ENABLE_OLX: 'false',
     });
-    expect(cfg.tailscalePublicUrl).toBe('https://box.tailnet.ts.net');
     expect(cfg.activeChannels).toEqual(['enjoei', 'facebook_marketplace']);
+    expect(cfg.tailscalePublicUrl).toBe('https://pc.tailnet.ts.net');
+    expect(cfg.enableJobPolling).toBe(false);
   });
 
-  it('parseCookies tolera encodings inválidos sem lançar URIError', () => {
-    const parsed = parseCookies('bad=%E0%A4%A; posta_vnc_grant=ok%20value');
-    expect(parsed.bad).toBe('%E0%A4%A');
-    expect(parsed.posta_vnc_grant).toBe('ok value');
+  it('sanitizeErrorForLog oculta cookies, tokens e payloads JSON', () => {
+    const rawErr = new Error(
+      'addCookies failed for {"name":"xs","value":"secret_cookie_123"} cookie=abc token=xyz'
+    );
+    const sanitized = sanitizeErrorForLog(rawErr);
+    expect(sanitized).not.toContain('secret_cookie_123');
+    expect(sanitized).not.toContain('xs');
+    expect(sanitized).toContain('[redacted-payload]');
   });
 
-  it('GET /health e POST /sessions/start validam auth, tenant, canal, fast-path e idempotência', async () => {
-    const { server, baseUrl } = await startTestServer();
-    servers.push(server);
-
-    const health = await fetch(`${baseUrl}/health`);
-    expect(health.status).toBe(200);
-    const healthBody = (await health.json()) as { ok: boolean; browser_phase: string };
-    expect(healthBody.ok).toBe(true);
-    expect(healthBody.browser_phase).toBe('idle');
-
-    // Sem token -> 401
-    const unauth = await fetch(`${baseUrl}/sessions/start`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ canal: 'enjoei' }),
-    });
-    expect(unauth.status).toBe(401);
-
-    // Canal desabilitado -> 400
-    const badChannel = await fetch(`${baseUrl}/sessions/start`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
+  it('GET /health retorna estado público e GET /sessions/status é read-only autenticado', async () => {
+    const ctx = await startTestServer({
+      persistedOverrides: {
+        enjoei: {
+          status: 'conectado',
+          ultima_validacao_at: '2026-12-16T10:00:00Z',
+          ultimo_erro: null,
+        },
       },
-      body: JSON.stringify({ canal: 'olx' }),
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    const cookieDir = join(ctx.tempRoot, 'owner-1', 'enjoei', 'Default');
+    await mkdir(cookieDir, { recursive: true });
+    await writeFile(join(cookieDir, 'Cookies'), 'sqlite');
+
+    const healthRes = await fetch(`${ctx.baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthJson.browser_phase).toBe('idle');
+    expect(healthJson.active_canal).toBeNull();
+
+    const unauthRes = await fetch(`${ctx.baseUrl}/sessions/status`);
+    expect(unauthRes.status).toBe(401);
+
+    const statusRes = await fetch(`${ctx.baseUrl}/sessions/status`, {
+      headers: { Authorization: 'Bearer valid-token' },
+    });
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as {
+      browser_phase: string;
+      channels: Record<string, { status: DurableChannelStatus; has_local_profile: boolean }>;
+    };
+    expect(statusJson.browser_phase).toBe('idle');
+    expect(statusJson.channels.enjoei.status).toBe('conectado');
+    expect(statusJson.channels.enjoei.has_local_profile).toBe(true);
+    expect(statusJson.channels.facebook_marketplace.has_local_profile).toBe(false);
+    expect(statusJson.channels.olx).toBeUndefined();
+  });
+
+  it('POST /sessions/import-cookies exige auth/owner, valida em staging e só persiste se autenticado', async () => {
+    const launchedDirs: string[] = [];
+    const ctx = await startTestServer({
+      launchPersistentContext: async (profileDir) => {
+        launchedDirs.push(profileDir);
+        const isEnjoeiVerified = launchedDirs.length === 1;
+        return {
+          pages: () => [
+            {
+              goto: async () => {},
+              waitForLoadState: async () => {},
+              url: () =>
+                isEnjoeiVerified
+                  ? 'https://www.enjoei.com.br/vender'
+                  : 'https://www.enjoei.com.br/vender',
+            },
+          ],
+          newPage: async () => ({}),
+          cookies: async () => [
+            { name: 'enjoei_token', value: 'tok_live_987654', domain: '.enjoei.com.br' },
+          ],
+          addCookies: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    // 400 para canal desabilitado
+    const badChannel = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'olx', cookies: [{ name: 'a', value: 'b' }] }),
     });
     expect(badChannel.status).toBe(400);
 
-    // Inicia sessão interativa
-    const started = await fetch(`${baseUrl}/sessions/start`, {
+    // 400 para cookies vazios
+    const emptyCookies = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
-      },
-      body: JSON.stringify({ canal: 'enjoei' }),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei', cookies: [] }),
     });
-    expect(started.status).toBe(200);
-    const startJson = (await started.json()) as { status: string; session_url: string };
-    expect(startJson.status).toBe('interactive_required');
-    expect(startJson.session_url).toContain('/vnc/auth?ticket=');
+    expect(emptyCookies.status).toBe(400);
 
-    // Reabertura idempotente no mesmo canal
-    const reopened = await fetch(`${baseUrl}/sessions/start`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
-      },
-      body: JSON.stringify({ canal: 'enjoei' }),
-    });
-    expect(reopened.status).toBe(200);
-
-    // Outro usuário -> 403
-    const otherOwner = await startTestServer({ ownerUserId: 'owner-1', authUserId: 'other-user' });
-    servers.push(otherOwner.server);
-    const forbidden = await fetch(`${otherOwner.baseUrl}/sessions/start`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
-      },
-      body: JSON.stringify({ canal: 'enjoei' }),
-    });
-    expect(forbidden.status).toBe(403);
-  });
-
-  it('POST /sessions/start suporta fast-path already_authenticated e /sessions/cancel libera sessão', async () => {
-    const fast = await startTestServer({ launchOutcome: 'already_authenticated' });
-    servers.push(fast.server);
-
-    const fastRes = await fetch(`${fast.baseUrl}/sessions/start`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
-      },
-      body: JSON.stringify({ canal: 'enjoei' }),
-    });
-    expect(fastRes.status).toBe(200);
-    expect(await fastRes.json()).toEqual({ status: 'already_authenticated' });
-
-    const active = await startTestServer({
-      initialPhase: {
-        phase: 'awaiting_login',
-        userId: 'owner-1',
-        canal: 'enjoei',
-        startedAtMs: Date.now(),
-      },
-    });
-    servers.push(active.server);
-
-    const cancelRes = await fetch(`${active.baseUrl}/sessions/cancel`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer valid-token',
-      },
-      body: JSON.stringify({ canal: 'enjoei' }),
-    });
-    expect(cancelRes.status).toBe(200);
-    expect(await cancelRes.json()).toEqual({ ok: true, cancelled: true });
-    expect(active.getCancelCalledWith()).toBe('enjoei');
-  });
-
-  it('GET /vnc/auth emite cookie HttpOnly + CSP nonce e /vnc/session + /vnc/session-status validam grant', async () => {
-    const { server, baseUrl, sessionStore } = await startTestServer({
-      initialPhase: {
-        phase: 'awaiting_login',
-        userId: 'owner-1',
-        canal: 'enjoei',
-        startedAtMs: Date.now(),
-      },
-    });
-    servers.push(server);
-
-    const ticket = sessionStore.issue('owner-1', 'enjoei');
-    const authRes = await fetch(`${baseUrl}/vnc/auth?ticket=${ticket.token}`);
-    expect(authRes.status).toBe(200);
-    const setCookie = authRes.headers.get('set-cookie') ?? '';
-    expect(setCookie).toContain('HttpOnly');
-    expect(setCookie).toContain('SameSite=Lax');
-    expect(setCookie).toContain('Secure');
-    expect(authRes.headers.get('x-content-type-options')).toBe('nosniff');
-    const csp = authRes.headers.get('content-security-policy') ?? '';
-    expect(csp).toContain("script-src 'nonce-");
-    expect(csp).toContain("frame-ancestors 'none'");
-    const handoffHtml = await authRes.text();
-    expect(handoffHtml).toContain('nonce="');
-
-    // Replay do ticket -> 403
-    const replayRes = await fetch(`${baseUrl}/vnc/auth?ticket=${ticket.token}`);
-    expect(replayRes.status).toBe(403);
-
-    const cookiePair = setCookie.split(';')[0] ?? '';
-
-    const sessionHtmlRes = await fetch(`${baseUrl}/vnc/session`, {
-      headers: { Cookie: cookiePair },
-    });
-    expect(sessionHtmlRes.status).toBe(200);
-    expect(sessionHtmlRes.headers.get('content-security-policy')).toContain("frame-src 'self' about:");
-    expect(await sessionHtmlRes.text()).toContain('/vnc/vnc.html');
-
-    const statusRes = await fetch(`${baseUrl}/vnc/session-status`, {
-      headers: { Cookie: cookiePair },
-    });
-    expect(statusRes.status).toBe(200);
-    expect(await statusRes.json()).toEqual({
-      phase: 'awaiting_login',
+    // 413 para payload > 64KB
+    const hugeBody = JSON.stringify({
       canal: 'enjoei',
-      authenticated: false,
+      cookies: [{ name: 'big', value: 'x'.repeat(70_000), domain: '.enjoei.com.br' }],
+    });
+    const tooBig = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: hugeBody,
+    });
+    expect(tooBig.status).toBe(413);
+
+    // 200 connected
+    const okRes = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({
+        canal: 'enjoei',
+        cookies: [{ name: 'enjoei_token', value: 'tok_live_987654', domain: '.enjoei.com.br' }],
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ status: 'connected' });
+    expect(ctx.persisted.enjoei.status).toBe('conectado');
+    expect(ctx.requeued).toEqual(['enjoei']);
+    // 1a abertura em staging /tmp, 2a no perfil real
+    expect(launchedDirs).toHaveLength(2);
+    expect(launchedDirs[0]).toContain('posta-ai-import-');
+    expect(launchedDirs[1]).toBe(join(ctx.tempRoot, 'owner-1', 'enjoei'));
+    await expect(stat(launchedDirs[0])).rejects.toThrow();
+  });
+
+  it('POST /sessions/import-cookies NÃO cria/suja perfil real quando verificação em staging falha', async () => {
+    const launchedDirs: string[] = [];
+    const ctx = await startTestServer({
+      launchPersistentContext: async (profileDir) => {
+        launchedDirs.push(profileDir);
+        return {
+          pages: () => [
+            {
+              goto: async () => {},
+              waitForLoadState: async () => {},
+              url: () => 'https://m.facebook.com/checkpoint/?next=marketplace',
+            },
+          ],
+          newPage: async () => ({}),
+          cookies: async () => [
+            { name: 'c_user', value: '10000123456', domain: '.facebook.com' },
+            { name: 'xs', value: 'xs_token_abc12345', domain: '.facebook.com' },
+          ],
+          addCookies: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    const res = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({
+        canal: 'facebook_marketplace',
+        cookies: [
+          { name: 'c_user', value: '10000123456', domain: '.facebook.com' },
+          { name: 'xs', value: 'xs_token_abc12345', domain: '.facebook.com' },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { status: string; error?: string };
+    expect(json.status).toBe('verification_failed');
+    expect(launchedDirs).toHaveLength(1);
+    expect(ctx.persisted.facebook_marketplace.status).toBe('desconectado');
+    await expect(stat(join(ctx.tempRoot, 'owner-1', 'facebook_marketplace'))).rejects.toThrow();
+  });
+
+  it('POST /sessions/verify verifica perfil salvo e marca expirado se cookies invalidarem', async () => {
+    const ctx = await startTestServer({
+      launchPersistentContext: async () => ({
+        pages: () => [
+          {
+            goto: async () => {},
+            waitForLoadState: async () => {},
+            url: () => 'https://www.enjoei.com.br/usuario/identifique-se',
+          },
+        ],
+        newPage: async () => ({}),
+        cookies: async () => [],
+        addCookies: async () => {},
+        close: async () => {},
+      }),
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    // Sem arquivo local -> desconectado
+    const missingRes = await fetch(`${ctx.baseUrl}/sessions/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei' }),
+    });
+    expect(missingRes.status).toBe(200);
+    expect(await missingRes.json()).toEqual({ status: 'desconectado', authenticated: false });
+
+    // Com arquivo local porém redirecionado para login -> expirado
+    const cookieDir = join(ctx.tempRoot, 'owner-1', 'enjoei', 'Default');
+    await mkdir(cookieDir, { recursive: true });
+    await writeFile(join(cookieDir, 'Cookies'), 'sqlite');
+
+    const expiredRes = await fetch(`${ctx.baseUrl}/sessions/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei' }),
+    });
+    expect(expiredRes.status).toBe(200);
+    expect(await expiredRes.json()).toEqual({ status: 'expirado', authenticated: false });
+    expect(ctx.persisted.enjoei.status).toBe('expirado');
+  });
+
+  it('POST /sessions/import-cookies retorna 403 para outro usuário', async () => {
+    const ctx = await startTestServer({
+      ownerUserId: 'owner-1',
+      authUserId: 'other-user',
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    const res = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei', cookies: [{ name: 'a', value: 'b' }] }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('cobre 404, JSON inválido, concorrência 409, cookies rejeitados pela allowlist, verify conectado e shutdown 503', async () => {
+    let releaseSecondLaunch!: () => void;
+    const launchGate = new Promise<void>((resolve) => {
+      releaseSecondLaunch = resolve;
     });
 
-    // Sem cookie -> 403
-    const deniedRes = await fetch(`${baseUrl}/vnc/session-status`);
-    expect(deniedRes.status).toBe(403);
+    const ctx = await startTestServer({
+      launchPersistentContext: async () => {
+        await launchGate;
+        return {
+          pages: () => [
+            {
+              goto: async () => {},
+              waitForLoadState: async () => {},
+              url: () => 'https://www.enjoei.com.br/vender',
+            },
+          ],
+          newPage: async () => ({}),
+          cookies: async () => [
+            { name: 'enjoei_token', value: 'tok_live_ok_1234', domain: '.enjoei.com.br' },
+          ],
+          addCookies: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    servers.push(ctx.server);
+    tempDirs.push(ctx.tempRoot);
+
+    // 404 rota desconhecida
+    const notFound = await fetch(`${ctx.baseUrl}/nao-existe`);
+    expect(notFound.status).toBe(404);
+
+    // 400 JSON inválido
+    const badJson = await fetch(`${ctx.baseUrl}/sessions/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: '{invalid-json',
+    });
+    expect(badJson.status).toBe(400);
+
+    // 400 quando todos cookies pertencem a outro domínio
+    const wrongDomain = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({
+        canal: 'enjoei',
+        cookies: [{ name: 'sid', value: '123', domain: 'evil.com' }],
+      }),
+    });
+    expect(wrongDomain.status).toBe(400);
+
+    // 409 concorrência durante importação em voo
+    const cookieDir = join(ctx.tempRoot, 'owner-1', 'enjoei', 'Default');
+    await mkdir(cookieDir, { recursive: true });
+    await writeFile(join(cookieDir, 'Cookies'), 'sqlite');
+
+    const firstVerifyPromise = fetch(`${ctx.baseUrl}/sessions/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei' }),
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const concurrentImport = await fetch(`${ctx.baseUrl}/sessions/import-cookies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({
+        canal: 'enjoei',
+        cookies: [{ name: 'enjoei_token', value: 'tok_live_ok_1234', domain: '.enjoei.com.br' }],
+      }),
+    });
+    expect(concurrentImport.status).toBe(409);
+
+    releaseSecondLaunch();
+    const firstVerifyRes = await firstVerifyPromise;
+    expect(firstVerifyRes.status).toBe(200);
+    expect(await firstVerifyRes.json()).toEqual({ status: 'conectado', authenticated: true });
+    expect(ctx.browserManager.getState().phase).toBe('idle');
+
+    // shutdown() -> 503
+    await ctx.browserManager.shutdown();
+    expect(ctx.browserManager.isShuttingDown()).toBe(true);
+    const afterShutdown = await fetch(`${ctx.baseUrl}/sessions/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ canal: 'enjoei' }),
+    });
+    expect(afterShutdown.status).toBe(503);
   });
 });

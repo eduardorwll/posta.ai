@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import {
   createServer,
   type IncomingMessage,
@@ -6,41 +5,28 @@ import {
   type ServerResponse,
 } from 'node:http';
 
+import type { SimpleCookie, SupportedRpaChannel } from './channelDetectors.ts';
 import type { WorkerConfig } from './config.ts';
 import {
   HttpPayloadError,
+  sanitizeErrorForLog,
+  type BrowserSessionPersistence,
   type InteractiveBrowserManager,
 } from './interactiveBrowserManager.ts';
-import type { EphemeralSessionStore, SupportedRpaChannel } from './sessionTokens.ts';
-import {
-  createVncUpgradeHandler,
-  parseCookies,
-  proxyVncHttp,
-  VNC_COOKIE_NAME,
-} from './vncProxy.ts';
-import {
-  buildVncAuthHandoffHtml,
-  buildVncHtmlSecurityHeaders,
-  buildVncSessionWrapperHtml,
-} from './vncTemplates.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
 export interface WorkerServerDeps {
-  config: Pick<
-    WorkerConfig,
-    'workerId' | 'ownerUserId' | 'tailscalePublicUrl' | 'novncPort' | 'activeChannels'
-  >;
-  sessionStore: EphemeralSessionStore;
+  config: Pick<WorkerConfig, 'workerId' | 'ownerUserId' | 'tailscalePublicUrl' | 'activeChannels'>;
   browserManager: Pick<
     InteractiveBrowserManager,
     | 'getState'
     | 'isShuttingDown'
-    | 'isRecentlyAuthenticated'
-    | 'recheckActiveSession'
-    | 'launchSession'
-    | 'cancelSession'
+    | 'getProfilesSnapshot'
+    | 'importAndVerifyCookies'
+    | 'verifyStoredProfile'
   >;
+  persistence: Pick<BrowserSessionPersistence, 'listPersistedSessions'>;
   authenticateBearer: (req: IncomingMessage) => Promise<{ userId: string } | null>;
 }
 
@@ -82,7 +68,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 export function createWorkerServer(deps: WorkerServerDeps): Server {
-  const { config, sessionStore, browserManager, authenticateBearer } = deps;
+  const { config, browserManager, persistence, authenticateBearer } = deps;
 
   const requireOwnerAuth = async (
     req: IncomingMessage,
@@ -111,21 +97,72 @@ export function createWorkerServer(deps: WorkerServerDeps): Server {
           worker_id: config.workerId,
           active_channels: config.activeChannels,
           browser_phase: browserState.phase,
-          interactive_session: browserState.phase !== 'idle' ? browserState.canal : null,
-          active_tickets: sessionStore.size(),
-          active_vnc_grants: sessionStore.activeGrantsCount(),
+          active_canal: browserState.phase !== 'idle' ? browserState.canal : null,
         });
       }
 
-      if (req.method === 'POST' && url.pathname === '/sessions/start') {
+      if (req.method === 'GET' && url.pathname === '/sessions/status') {
         const auth = await requireOwnerAuth(req, res);
         if (!auth) return;
 
-        if (!config.tailscalePublicUrl || !config.tailscalePublicUrl.startsWith('https://')) {
-          return sendJson(res, 503, {
-            error: 'TAILSCALE_SERVE_URL (HTTPS) não configurada no worker.',
+        const [persisted, profiles] = await Promise.all([
+          persistence.listPersistedSessions(auth.userId),
+          browserManager.getProfilesSnapshot(auth.userId, config.activeChannels),
+        ]);
+
+        const channels: Record<string, unknown> = {};
+        for (const canal of config.activeChannels) {
+          channels[canal] = {
+            ...persisted[canal],
+            has_local_profile: profiles[canal]?.has_local_profile ?? false,
+          };
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          browser_phase: browserState.phase,
+          active_canal: browserState.phase !== 'idle' ? browserState.canal : null,
+          channels,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/sessions/import-cookies') {
+        const auth = await requireOwnerAuth(req, res);
+        if (!auth) return;
+
+        const body = await readJsonBody(req);
+        const canal = String(body.canal ?? '') as SupportedRpaChannel;
+        if (!config.activeChannels.includes(canal)) {
+          return sendJson(res, 400, {
+            error: `Canal "${canal}" indisponível ou desabilitado neste worker.`,
           });
         }
+        if (!Array.isArray(body.cookies) || body.cookies.length === 0) {
+          return sendJson(res, 400, {
+            error: 'Lista de cookies ausente ou vazia.',
+          });
+        }
+
+        const result = await browserManager.importAndVerifyCookies(
+          auth.userId,
+          canal,
+          body.cookies as SimpleCookie[]
+        );
+
+        if (result.authenticated) {
+          return sendJson(res, 200, { status: 'connected' });
+        }
+
+        return sendJson(res, 200, {
+          status: 'verification_failed',
+          error:
+            'Os cookies foram recebidos, mas o site pediu verificação adicional no computador. Tente confirmar novamente após concluir o login.',
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/sessions/verify') {
+        const auth = await requireOwnerAuth(req, res);
+        if (!auth) return;
 
         const body = await readJsonBody(req);
         const canal = String(body.canal ?? '') as SupportedRpaChannel;
@@ -135,135 +172,11 @@ export function createWorkerServer(deps: WorkerServerDeps): Server {
           });
         }
 
-        // Reabertura idempotente caso já exista janela aguardando login no mesmo (userId, canal)
-        if (
-          (browserState.phase === 'awaiting_login' ||
-            browserState.phase === 'verifying' ||
-            browserState.phase === 'authenticated_flushing') &&
-          browserState.userId === auth.userId &&
-          browserState.canal === canal
-        ) {
-          const already = await browserManager.recheckActiveSession(auth.userId, canal);
-          if (already || browserManager.getState().phase === 'authenticated_flushing') {
-            return sendJson(res, 200, { status: 'already_authenticated' });
-          }
-
-          const current = browserManager.getState();
-          if (
-            current.phase === 'awaiting_login' &&
-            current.userId === auth.userId &&
-            current.canal === canal
-          ) {
-            const reopenedTicket = sessionStore.issue(auth.userId, canal);
-            return sendJson(res, 200, {
-              status: 'interactive_required',
-              session_url: `${config.tailscalePublicUrl}/vnc/auth?ticket=${reopenedTicket.token}`,
-              expires_at: new Date(reopenedTicket.expiresAtMs).toISOString(),
-            });
-          }
-        }
-
-        const outcome = await browserManager.launchSession(auth.userId, canal);
-        if (outcome === 'already_authenticated') {
-          return sendJson(res, 200, { status: 'already_authenticated' });
-        }
-
-        const afterLaunch = browserManager.getState();
-        if (
-          afterLaunch.phase !== 'awaiting_login' ||
-          afterLaunch.userId !== auth.userId ||
-          afterLaunch.canal !== canal
-        ) {
-          return sendJson(res, 409, {
-            error: 'A sessão interativa foi encerrada antes de liberar o acesso. Tente novamente.',
-          });
-        }
-
-        const ticket = sessionStore.issue(auth.userId, canal);
+        const outcome = await browserManager.verifyStoredProfile(auth.userId, canal);
         return sendJson(res, 200, {
-          status: 'interactive_required',
-          session_url: `${config.tailscalePublicUrl}/vnc/auth?ticket=${ticket.token}`,
-          expires_at: new Date(ticket.expiresAtMs).toISOString(),
+          status: outcome.status,
+          authenticated: outcome.authenticated,
         });
-      }
-
-      if (req.method === 'POST' && url.pathname === '/sessions/cancel') {
-        const auth = await requireOwnerAuth(req, res);
-        if (!auth) return;
-
-        const body = await readJsonBody(req);
-        const requestedCanal = typeof body.canal === 'string' ? body.canal : '';
-        const result = await browserManager.cancelSession(requestedCanal);
-
-        if (result.alreadyAuthenticated) {
-          return sendJson(res, 200, { ok: true, already_authenticated: true });
-        }
-        return sendJson(res, 200, { ok: true, cancelled: result.cancelled });
-      }
-
-      if (req.method === 'GET' && url.pathname === '/vnc/auth') {
-        const candidateTicket = url.searchParams.get('ticket') ?? '';
-        const exchanged = sessionStore.exchangeForVncGrant(candidateTicket, config.ownerUserId);
-        if (!exchanged.valid) {
-          return sendJson(res, 403, {
-            error: 'Link de sessão expirado ou já utilizado. Solicite uma nova conexão no app.',
-            reason: exchanged.reason,
-          });
-        }
-
-        const isHttps = config.tailscalePublicUrl.startsWith('https://');
-        const cookieParts = [
-          `${VNC_COOKIE_NAME}=${exchanged.grant.sessionId}`,
-          'HttpOnly',
-          'SameSite=Lax',
-          'Path=/vnc',
-          'Max-Age=600',
-        ];
-        if (isHttps) cookieParts.push('Secure');
-
-        const nonce = randomBytes(16).toString('base64');
-        res.writeHead(200, {
-          ...buildVncHtmlSecurityHeaders(nonce),
-          'Set-Cookie': cookieParts.join('; '),
-        });
-        res.end(buildVncAuthHandoffHtml(nonce));
-        return;
-      }
-
-      if (url.pathname.startsWith('/vnc')) {
-        const cookies = parseCookies(req.headers.cookie);
-        const grant = sessionStore.validateVncGrant(cookies[VNC_COOKIE_NAME] ?? '');
-        if (!grant) {
-          return sendJson(res, 403, { error: 'Sessão noVNC não autorizada ou expirada.' });
-        }
-
-        if (req.method === 'GET' && url.pathname === '/vnc/session-status') {
-          const authenticated =
-            (browserState.phase === 'authenticated_flushing' &&
-              browserState.canal === grant.canal) ||
-            (browserState.phase === 'closing' &&
-              browserState.authenticated &&
-              browserState.canal === grant.canal) ||
-            browserManager.isRecentlyAuthenticated(grant.canal);
-
-          return sendJson(res, 200, {
-            phase: browserState.phase,
-            canal: grant.canal,
-            authenticated,
-          });
-        }
-
-        if (req.method === 'GET' && url.pathname === '/vnc/session') {
-          const nonce = randomBytes(16).toString('base64');
-          res.writeHead(200, buildVncHtmlSecurityHeaders(nonce));
-          res.end(buildVncSessionWrapperHtml(grant.canal, nonce));
-          return;
-        }
-
-        proxyVncHttp(req, res, `${url.pathname}${url.search}`, config.novncPort, () => {
-          sendJson(res, 502, { error: 'Serviço noVNC interno indisponível.' });
-        });
-        return;
       }
 
       return sendJson(res, 404, { error: 'Rota não encontrada.' });
@@ -271,13 +184,12 @@ export function createWorkerServer(deps: WorkerServerDeps): Server {
       if (err instanceof HttpPayloadError) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
-      console.error('[rpa-worker] Erro interno no servidor HTTP:', err);
+      console.error(`[rpa-worker] Erro interno no servidor HTTP: ${sanitizeErrorForLog(err)}`);
       return sendJson(res, 500, { error: 'Erro interno no worker.' });
     }
   });
 
   server.requestTimeout = 45_000;
   server.headersTimeout = 15_000;
-  server.on('upgrade', createVncUpgradeHandler(sessionStore, config.novncPort));
   return server;
 }

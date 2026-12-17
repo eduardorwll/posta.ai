@@ -1,30 +1,24 @@
-import type { SupportedRpaChannel } from './sessionTokens.ts';
+import type { SupportedRpaChannel } from './channelDetectors.ts';
 
 export type BrowserSessionState =
   | { phase: 'idle' }
   | {
-      phase: 'launching';
+      phase: 'importing_cookies';
       userId: string;
       canal: SupportedRpaChannel;
       startedAtMs: number;
     }
   | {
-      phase: 'awaiting_login';
+      phase: 'verifying_profile';
       userId: string;
       canal: SupportedRpaChannel;
       startedAtMs: number;
     }
   | {
-      phase: 'verifying';
+      phase: 'running_job';
       userId: string;
       canal: SupportedRpaChannel;
-      startedAtMs: number;
-      pendingUrl: string | null;
-    }
-  | {
-      phase: 'authenticated_flushing';
-      userId: string;
-      canal: SupportedRpaChannel;
+      jobId: string;
       startedAtMs: number;
     }
   | {
@@ -35,27 +29,28 @@ export type BrowserSessionState =
     };
 
 export type BrowserSessionEvent =
-  | { type: 'BEGIN_LAUNCH'; userId: string; canal: SupportedRpaChannel; nowMs: number }
-  | { type: 'LAUNCH_READY' }
-  | { type: 'NAVIGATION_DETECTED'; url: string }
-  | { type: 'VERIFY_UNAUTHENTICATED' }
-  | { type: 'VERIFY_AUTHENTICATED' }
-  | { type: 'BEGIN_CLOSE' }
+  | { type: 'BEGIN_IMPORT_COOKIES'; userId: string; canal: SupportedRpaChannel; nowMs: number }
+  | { type: 'BEGIN_VERIFY_PROFILE'; userId: string; canal: SupportedRpaChannel; nowMs: number }
+  | {
+      type: 'BEGIN_JOB';
+      userId: string;
+      canal: SupportedRpaChannel;
+      jobId: string;
+      nowMs: number;
+    }
+  | { type: 'BEGIN_CLOSE'; authenticated: boolean }
   | { type: 'FINISH_CLOSE' };
 
 export interface BrowserTransitionResult {
   state: BrowserSessionState;
   accepted: boolean;
-  /** Quando `VERIFY_UNAUTHENTICATED` sai de `verifying` com uma URL mais recente acumulada */
-  recheckUrl?: string | null;
 }
 
 export const INITIAL_BROWSER_SESSION_STATE: BrowserSessionState = { phase: 'idle' };
 
 /**
- * Máquina de estados pura para o ciclo do navegador interativo no display Xvfb `:99`.
- * Garante exclusividade síncrona antes do primeiro `await`, preserva `authenticated_flushing`
- * durante a janela de flush de cookies e impede ressurreição de sessões já encerradas.
+ * Máquina de estados pura para o ciclo single-flight do Chromium/Patchright no worker.
+ * Garante exclusividade síncrona antes do primeiro `await` e impede corrida de `SingletonLock`.
  *
  * Compatível com `node --experimental-strip-types` (zero `enum`, zero parameter properties).
  */
@@ -64,14 +59,14 @@ export function transitionBrowserSession(
   event: BrowserSessionEvent
 ): BrowserTransitionResult {
   switch (event.type) {
-    case 'BEGIN_LAUNCH': {
+    case 'BEGIN_IMPORT_COOKIES': {
       if (current.phase !== 'idle') {
         return { state: current, accepted: false };
       }
       return {
         accepted: true,
         state: {
-          phase: 'launching',
+          phase: 'importing_cookies',
           userId: event.userId,
           canal: event.canal,
           startedAtMs: event.nowMs,
@@ -79,76 +74,33 @@ export function transitionBrowserSession(
       };
     }
 
-    case 'LAUNCH_READY': {
-      if (current.phase !== 'launching') {
+    case 'BEGIN_VERIFY_PROFILE': {
+      if (current.phase !== 'idle') {
         return { state: current, accepted: false };
       }
       return {
         accepted: true,
         state: {
-          phase: 'awaiting_login',
-          userId: current.userId,
-          canal: current.canal,
-          startedAtMs: current.startedAtMs,
+          phase: 'verifying_profile',
+          userId: event.userId,
+          canal: event.canal,
+          startedAtMs: event.nowMs,
         },
       };
     }
 
-    case 'NAVIGATION_DETECTED': {
-      if (current.phase === 'awaiting_login') {
-        return {
-          accepted: true,
-          state: {
-            phase: 'verifying',
-            userId: current.userId,
-            canal: current.canal,
-            startedAtMs: current.startedAtMs,
-            pendingUrl: null,
-          },
-        };
-      }
-      if (current.phase === 'verifying') {
-        // Guarda a URL mais recente para re-verificar logo após o `cookies()` em andamento
-        return {
-          accepted: false,
-          state: {
-            ...current,
-            pendingUrl: event.url,
-          },
-        };
-      }
-      return { state: current, accepted: false };
-    }
-
-    case 'VERIFY_UNAUTHENTICATED': {
-      if (current.phase !== 'verifying') {
-        // Nunca ressuscita sessão que já entrou em `closing`, `authenticated_flushing` ou `idle`
-        return { state: current, accepted: false };
-      }
-      const nextPending = current.pendingUrl;
-      return {
-        accepted: true,
-        recheckUrl: nextPending,
-        state: {
-          phase: 'awaiting_login',
-          userId: current.userId,
-          canal: current.canal,
-          startedAtMs: current.startedAtMs,
-        },
-      };
-    }
-
-    case 'VERIFY_AUTHENTICATED': {
-      if (current.phase !== 'verifying') {
+    case 'BEGIN_JOB': {
+      if (current.phase !== 'idle') {
         return { state: current, accepted: false };
       }
       return {
         accepted: true,
         state: {
-          phase: 'authenticated_flushing',
-          userId: current.userId,
-          canal: current.canal,
-          startedAtMs: current.startedAtMs,
+          phase: 'running_job',
+          userId: event.userId,
+          canal: event.canal,
+          jobId: event.jobId,
+          startedAtMs: event.nowMs,
         },
       };
     }
@@ -163,7 +115,7 @@ export function transitionBrowserSession(
           phase: 'closing',
           userId: current.userId,
           canal: current.canal,
-          authenticated: current.phase === 'authenticated_flushing',
+          authenticated: event.authenticated,
         },
       };
     }
